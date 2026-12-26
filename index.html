@@ -4,31 +4,100 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Finca San Mateo — ERP</title>
-    <link rel="stylesheet" href="./src/styles/theme.css" />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./theme.css" />
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: #f5f7f4;
+        color: #111827;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+
+      .app-header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        width: 100%;
+        padding: 12px 20px;
+        background: #14532d;
+        color: #ffffff;
+      }
+
+      .header-brand {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .header-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+
+      #net-status {
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: #dcfce7;
+        color: #14532d;
+        font-size: 13px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      #pending-count {
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: #facc15;
+        color: #111827;
+        font-size: 13px;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      #sync-now-btn {
+        padding: 7px 14px;
+        border-radius: 8px;
+        border: none;
+        background: #eab308;
+        color: #111827;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      #app {
+        width: 100%;
+        padding: 0 12px 28px;
+      }
+    </style>
   </head>
   <body>
-    <header class="topbar">
-      <div class="brand">
-        <span>Finca San Mateo</span>
-        <span id="status-badge" class="badge badge--online">● Online</span>
+    <header class="app-header">
+      <div class="header-brand">
+        <strong>Finca San Mateo</strong>
+        <span id="net-status">● Online</span>
       </div>
-      <div class="row">
-        <span id="pending-count" class="badge badge--offline">Pendientes: 0</span>
-        <button id="btn-sync" type="button" class="btn-accent">Sincronizar ahora</button>
-        <span id="user-label" class="muted" style="color: #dcfce7;"></span>
-        <button id="btn-logout" type="button" style="display: none;">Salir</button>
+      <div class="header-actions">
+        <span id="pending-count">Pendientes: 0</span>
+        <button id="sync-now-btn" type="button">Sincronizar ahora</button>
       </div>
     </header>
 
-    <nav id="main-nav" class="nav" style="display: none;">
-      <button data-route="herd" class="active">Rebaño</button>
-      <button data-route="health">Sanidad</button>
-      <button data-route="milk">Ordeño</button>
-      <button data-route="paddocks">Potreros</button>
-      <button data-route="finance">Finanzas</button>
-    </nav>
-
-    <main id="app-root" class="container"></main>
+    <main id="app"></main>
 
     <script type="module" src="./src/app.js"></script>
   </body>
