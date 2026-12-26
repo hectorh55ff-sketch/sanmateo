@@ -135,3 +135,40 @@ export async function clearQueue() {
     });
   });
 }
+
+export async function syncOfflineQueue(supabaseClient, handlers = {}) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { synced: 0, failed: 0, offline: true };
+  }
+
+  const queue = await getPendingOperations();
+  let synced = 0;
+  let failed = 0;
+
+  for (const op of queue) {
+    try {
+      if (typeof handlers.execute === 'function') {
+        await handlers.execute(op);
+      } else if (supabaseClient && op.table && op.payload) {
+        if (op.action === 'upsert') {
+          const { error } = await supabaseClient.from(op.table).upsert(op.payload);
+          if (error) throw new Error(error.message);
+        } else if (op.action === 'update' && op.payload.id) {
+          const { id, ...rest } = op.payload;
+          const { error } = await supabaseClient.from(op.table).update(rest).eq('id', id);
+          if (error) throw new Error(error.message);
+        } else {
+          const { error } = await supabaseClient.from(op.table).insert(op.payload);
+          if (error) throw new Error(error.message);
+        }
+      }
+      await removeOperation(op.id);
+      synced += 1;
+    } catch (err) {
+      failed += 1;
+      await markOperationFailed(op.id, err?.message || 'Error de sincronización');
+    }
+  }
+
+  return { synced, failed, offline: false };
+}
