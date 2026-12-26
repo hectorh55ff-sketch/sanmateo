@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Finca San Mateo — ERP</title>
+    <link rel="stylesheet" href="./src/styles/theme.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span>Finca San Mateo</span>
+        <span id="status-badge" class="badge badge--online">● Online</span>
+      </div>
+      <div class="row">
+        <span id="pending-count" class="badge badge--offline">Pendientes: 0</span>
+        <button id="btn-sync" type="button" class="btn-accent">Sincronizar ahora</button>
+        <span id="user-label" class="muted" style="color: #dcfce7;"></span>
+        <button id="btn-logout" type="button" style="display: none;">Salir</button>
+      </div>
+    </header>
+
+    <nav id="main-nav" class="nav" style="display: none;">
+      <button data-route="herd" class="active">Rebaño</button>
+      <button data-route="health">Sanidad</button>
+      <button data-route="milk">Ordeño</button>
+      <button data-route="paddocks">Potreros</button>
+      <button data-route="finance">Finanzas</button>
+    </nav>
+
+    <main id="app-root" class="container"></main>
+
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>
