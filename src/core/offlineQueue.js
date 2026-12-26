@@ -1,107 +1,137 @@
-const DB_NAME = 'finca_san_mateo_offline';
+const DB_NAME = 'sanmateo_offline_db';
 const DB_VERSION = 1;
-const STORE = 'sync_queue';
+const STORE_NAME = 'pending_operations';
 
-function openDB() {
+function openQueueDB() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE)) {
-        const store = db.createObjectStore(STORE, { keyPath: 'client_id' });
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB no está disponible en este navegador.'));
+      return;
+    }
+
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+
+    request.onupgradeneeded = (event) => {
+      const db = event.target.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        const store = db.createObjectStore(STORE_NAME, {
+          keyPath: 'id',
+          autoIncrement: true
+        });
+        store.createIndex('createdAt', 'createdAt', { unique: false });
         store.createIndex('status', 'status', { unique: false });
-        store.createIndex('created_at', 'created_at', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Error abriendo IndexedDB.'));
   });
 }
 
-export async function enqueueOperation({ module, table, action, payload, deviceChannel }) {
-  const db = await openDB();
-  const item = {
-    client_id: crypto.randomUUID(),
-    module,
-    table,
-    action, // 'insert' | 'update'
-    payload,
-    device_channel: deviceChannel,
-    status: 'pending', // 'pending' | 'syncing' | 'failed'
-    attempts: 0,
-    last_error: null,
-    created_at: new Date().toISOString()
+function withStore(mode, callback) {
+  return openQueueDB().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, mode);
+        const store = tx.objectStore(STORE_NAME);
+        let result;
+
+        try {
+          result = callback(store);
+        } catch (err) {
+          reject(err);
+          return;
+        }
+
+        tx.oncomplete = () => resolve(result);
+        tx.onerror = () => reject(tx.error || new Error('Error en transacción IndexedDB.'));
+        tx.onabort = () => reject(tx.error || new Error('Transacción IndexedDB abortada.'));
+      })
+  );
+}
+
+export async function enqueueOperation(operation) {
+  const record = {
+    module: operation.module || 'general',
+    table: operation.table || null,
+    action: operation.action || 'insert',
+    payload: operation.payload ?? null,
+    status: 'pending',
+    retries: 0,
+    lastError: null,
+    createdAt: operation.createdAt || new Date().toISOString()
   };
 
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readwrite');
-    tx.objectStore(STORE).put(item);
-    tx.oncomplete = resolve;
-    tx.onerror = () => reject(tx.error);
-  });
-
-  return item;
-}
-
-export async function listPendingOperations() {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readonly');
-    const req = tx.objectStore(STORE).getAll();
-    req.onsuccess = () => {
-      const items = (req.result || []).filter((x) => x.status !== 'synced');
-      items.sort((a, b) => a.created_at.localeCompare(b.created_at));
-      resolve(items);
-    };
-    req.onerror = () => reject(req.error);
+  return withStore('readwrite', (store) => {
+    return new Promise((resolve, reject) => {
+      const req = store.add(record);
+      req.onsuccess = () => resolve({ ...record, id: req.result });
+      req.onerror = () => reject(req.error);
+    });
   });
 }
 
-export async function flushQueue(supabase, onProgress) {
-  if (!navigator.onLine) return { synced: 0, pending: (await listPendingOperations()).length };
+export async function getPendingOperations() {
+  return withStore('readonly', (store) => {
+    return new Promise((resolve, reject) => {
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const items = Array.isArray(req.result) ? req.result : [];
+        items.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+        resolve(items);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  });
+}
 
-  const db = await openDB();
-  const items = await listPendingOperations();
-  let synced = 0;
+export async function countPendingOperations() {
+  const items = await getPendingOperations();
+  return items.length;
+}
 
-  for (const item of items) {
-    try {
-      item.status = 'syncing';
-      item.attempts += 1;
+export async function removeOperation(id) {
+  return withStore('readwrite', (store) => {
+    return new Promise((resolve, reject) => {
+      const req = store.delete(id);
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => reject(req.error);
+    });
+  });
+}
 
-      const row = { ...item.payload, client_id: item.client_id };
-      const { error } =
-        item.action === 'update'
-          ? await supabase.from(item.table).update(row).eq('id', row.id)
-          : await supabase.from(item.table).upsert(row, { onConflict: 'client_id' });
+export async function markOperationFailed(id, errorMessage = 'Error de sincronización') {
+  return withStore('readwrite', (store) => {
+    return new Promise((resolve, reject) => {
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        const current = getReq.result;
+        if (!current) {
+          resolve(null);
+          return;
+        }
+        const updated = {
+          ...current,
+          status: 'error',
+          retries: (current.retries || 0) + 1,
+          lastError: String(errorMessage),
+          updatedAt: new Date().toISOString()
+        };
+        const putReq = store.put(updated);
+        putReq.onsuccess = () => resolve(updated);
+        putReq.onerror = () => reject(putReq.error);
+      };
+      getReq.onerror = () => reject(getReq.error);
+    });
+  });
+}
 
-      if (error) throw error;
-
-      await supabase.from('audit_logs').insert({
-        module: item.module,
-        action: 'sync',
-        client_id: item.client_id,
-        device_channel: item.device_channel,
-        payload: { table: item.table, op: item.action }
-      });
-
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE, 'readwrite');
-        tx.objectStore(STORE).delete(item.client_id);
-        tx.oncomplete = resolve;
-        tx.onerror = () => reject(tx.error);
-      });
-
-      synced += 1;
-      onProgress?.({ synced, total: items.length, current: item.client_id });
-    } catch (err) {
-      item.status = 'failed';
-      item.last_error = err?.message || 'Error de red';
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put(item);
-    }
-  }
-
-  const remaining = (await listPendingOperations()).length;
-  return { synced, pending: remaining };
+export async function clearQueue() {
+  return withStore('readwrite', (store) => {
+    return new Promise((resolve, reject) => {
+      const req = store.clear();
+      req.onsuccess = () => resolve(true);
+      req.onerror = () => reject(req.error);
+    });
+  });
 }
