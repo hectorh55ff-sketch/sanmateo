@@ -2,24 +2,83 @@ import { supabase } from './core/supabaseClient.js';
 import {
   enqueueOperation,
   getPendingOperations,
-  removeOperation,
-  markOperationFailed
+  syncOfflineQueue
 } from './core/offlineQueue.js';
 
 const MODULES = [
-  { id: 'herd', label: 'Rebaño', table: 'animals' },
-  { id: 'health', label: 'Salud y Reproducción', table: 'health_events' },
-  { id: 'milk', label: 'Ordeño', table: 'milk_logs' },
-  { id: 'paddocks', label: 'Potreros', table: 'paddocks' },
-  { id: 'finance', label: 'Finanzas', table: 'finance_entries' }
+  {
+    id: 'herd',
+    label: 'Rebaño',
+    table: 'animals',
+    searchKeys: ['tag_code', 'code', 'name', 'category', 'sex', 'breed'],
+    fields: [
+      { name: 'tag_code', label: 'Arete / Chapa', type: 'text', required: true, placeholder: 'SM-001' },
+      { name: 'sex', label: 'Sexo', type: 'text', required: true, placeholder: 'Hembra / Macho' },
+      { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Vaca / Novilla / Maute' }
+    ]
+  },
+  {
+    id: 'milk',
+    label: 'Ordeño',
+    table: 'milk_records',
+    searchKeys: ['tag_code', 'animal_id', 'lot_id', 'shift', 'notes'],
+    fields: [
+      { name: 'tag_code', label: 'Arete / Lote', type: 'text', required: true, placeholder: 'Lote Mañana' },
+      { name: 'liters', label: 'Litros', type: 'number', required: true, placeholder: '12.5' },
+      { name: 'shift', label: 'Jornada', type: 'text', required: true, placeholder: 'AM / PM' }
+    ]
+  },
+  {
+    id: 'finance',
+    label: 'Finanzas',
+    table: 'finance_transactions',
+    searchKeys: ['concept', 'description', 'type', 'entry_type', 'currency'],
+    fields: [
+      { name: 'concept', label: 'Concepto', type: 'text', required: true, placeholder: 'Concentrado / Venta leche' },
+      { name: 'amount_usd', label: 'Monto USD', type: 'number', required: true, placeholder: '100' },
+      { name: 'entry_type', label: 'Tipo', type: 'text', required: true, placeholder: 'ingreso / gasto' }
+    ]
+  },
+  {
+    id: 'paddocks',
+    label: 'Potreros',
+    table: 'paddocks',
+    searchKeys: ['name', 'code', 'forage', 'status'],
+    fields: [
+      { name: 'name', label: 'Potrero', type: 'text', required: true, placeholder: 'Potrero 01' },
+      { name: 'forage', label: 'Pasto / Forraje', type: 'text', required: true, placeholder: 'Massai / Cuba 22' },
+      { name: 'status', label: 'Estado', type: 'text', required: true, placeholder: 'En descanso / Pastoreo' }
+    ]
+  },
+  {
+    id: 'health',
+    label: 'Salud y Reproducción',
+    table: 'health_events',
+    searchKeys: ['tag_code', 'event_type', 'notes'],
+    fields: [
+      { name: 'tag_code', label: 'Animal / Referencia', type: 'text', required: true, placeholder: 'SM-001' },
+      { name: 'event_type', label: 'Evento', type: 'text', required: true, placeholder: 'Vacunación / Servicio' },
+      { name: 'notes', label: 'Observaciones', type: 'text', required: false, placeholder: 'Detalle opcional' }
+    ]
+  }
 ];
 
 const state = {
   session: null,
   profile: null,
   activeModule: 'herd',
+  searchQuery: '',
   syncing: false,
-  lastSyncMessage: ''
+  loadingData: false,
+  lastSyncMessage: '',
+  rowsByTable: {},
+  tableErrors: {},
+  kpis: {
+    animalsCount: null,
+    milkLiters: null,
+    financeBalanceUsd: null
+  },
+  pendingOps: []
 };
 
 const appEl =
@@ -29,6 +88,14 @@ const appEl =
 const pendingBadgeEl = document.getElementById('pending-count');
 const statusBadgeEl = document.getElementById('net-status');
 const syncBtnEl = document.getElementById('sync-now-btn');
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 function setNetworkBadge() {
   const online = navigator.onLine;
@@ -41,10 +108,11 @@ function setNetworkBadge() {
 async function refreshPendingCount() {
   try {
     const queue = await getPendingOperations();
+    state.pendingOps = Array.isArray(queue) ? queue : [];
     if (pendingBadgeEl) {
-      pendingBadgeEl.textContent = `Pendientes: ${queue.length}`;
+      pendingBadgeEl.textContent = `Pendientes: ${state.pendingOps.length}`;
     }
-    return queue.length;
+    return state.pendingOps.length;
   } catch (err) {
     console.error('Error leyendo cola offline:', err);
     if (pendingBadgeEl) {
@@ -58,18 +126,96 @@ async function loadProfile(userId) {
   try {
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, full_name, role_id, active')
+      .select('id, full_name, role_id')
       .eq('id', userId)
       .maybeSingle();
 
     if (error) {
-      console.warn('No se pudo cargar perfil desde Supabase:', error.message);
+      console.warn('No se pudo cargar perfil:', error.message);
       return null;
     }
     return data;
   } catch (err) {
     console.warn('Error consultando perfil:', err);
     return null;
+  }
+}
+
+async function fetchTableRows(table) {
+  const { data, error } = await supabase
+    .from(table)
+    .select('*')
+    .limit(100);
+
+  if (error) {
+    throw new Error(error.message);
+  }
+  return Array.isArray(data) ? data : [];
+}
+
+async function loadDashboardData(activeTable) {
+  state.loadingData = true;
+  renderShell();
+
+  try {
+    if (navigator.onLine) {
+      const results = await Promise.allSettled([
+        fetchTableRows('animals'),
+        fetchTableRows('milk_records'),
+        fetchTableRows('finance_transactions'),
+        activeTable !== 'animals' && activeTable !== 'milk_records' && activeTable !== 'finance_transactions'
+          ? fetchTableRows(activeTable)
+          : Promise.resolve(null)
+      ]);
+
+      const [animalsRes, milkRes, financeRes, activeRes] = results;
+
+      if (animalsRes.status === 'fulfilled') {
+        state.rowsByTable.animals = animalsRes.value;
+        state.tableErrors.animals = '';
+        state.kpis.animalsCount = animalsRes.value.length;
+      } else {
+        state.tableErrors.animals = animalsRes.reason?.message || 'Error en animals';
+      }
+
+      if (milkRes.status === 'fulfilled') {
+        state.rowsByTable.milk_records = milkRes.value;
+        state.tableErrors.milk_records = '';
+        state.kpis.milkLiters = milkRes.value.reduce((sum, row) => {
+          const val = Number(row.liters ?? row.volume_liters ?? row.quantity ?? 0);
+          return sum + (Number.isFinite(val) ? val : 0);
+        }, 0);
+      } else {
+        state.tableErrors.milk_records = milkRes.reason?.message || 'Error en milk_records';
+      }
+
+      if (financeRes.status === 'fulfilled') {
+        state.rowsByTable.finance_transactions = financeRes.value;
+        state.tableErrors.finance_transactions = '';
+        state.kpis.financeBalanceUsd = financeRes.value.reduce((sum, row) => {
+          const amount = Number(row.amount_usd ?? row.amount ?? 0);
+          if (!Number.isFinite(amount)) return sum;
+          const kind = String(row.entry_type ?? row.type ?? '').toLowerCase();
+          if (kind.includes('gasto') || kind.includes('expense') || kind.includes('egreso')) {
+            return sum - Math.abs(amount);
+          }
+          return sum + amount;
+        }, 0);
+      } else {
+        state.tableErrors.finance_transactions =
+          financeRes.reason?.message || 'Error en finance_transactions';
+      }
+
+      if (activeRes.status === 'fulfilled' && Array.isArray(activeRes.value)) {
+        state.rowsByTable[activeTable] = activeRes.value;
+        state.tableErrors[activeTable] = '';
+      } else if (activeRes.status === 'rejected') {
+        state.tableErrors[activeTable] = activeRes.reason?.message || `Error en ${activeTable}`;
+      }
+    }
+  } finally {
+    state.loadingData = false;
+    renderShell();
   }
 }
 
@@ -101,45 +247,33 @@ async function syncPendingQueue() {
 
   if (!navigator.onLine) {
     state.lastSyncMessage = 'Sin conexión: los registros siguen guardados en cola local.';
-    renderShell();
+    if (state.session) renderShell();
     return;
   }
 
   state.syncing = true;
   state.lastSyncMessage = 'Sincronizando pendientes...';
-  renderShell();
-
-  let syncedCount = 0;
-  let failedCount = 0;
+  if (state.session) renderShell();
 
   try {
-    const queue = await getPendingOperations();
-    for (const op of queue) {
-      try {
-        await executeOperation(op);
-        await removeOperation(op.id);
-        syncedCount += 1;
-      } catch (err) {
-        failedCount += 1;
-        await markOperationFailed(op.id, err?.message || 'Error de sincronización');
-        console.error('Error sincronizando operación:', op, err);
-      }
-    }
-
-    if (queue.length === 0) {
+    const result = await syncOfflineQueue(supabase, { execute: executeOperation });
+    if (result.offline) {
+      state.lastSyncMessage = 'Sin conexión: los registros siguen guardados en cola local.';
+    } else if (result.synced === 0 && result.failed === 0) {
       state.lastSyncMessage = 'No hay operaciones pendientes por sincronizar.';
-    } else if (failedCount === 0) {
-      state.lastSyncMessage = `Sincronización completa: ${syncedCount} registro(s) enviados.`;
+    } else if (result.failed === 0) {
+      state.lastSyncMessage = `Sincronización completa: ${result.synced} registro(s) enviados.`;
     } else {
-      state.lastSyncMessage = `Sincronizados: ${syncedCount}. Con error: ${failedCount}.`;
+      state.lastSyncMessage = `Sincronizados: ${result.synced}. Con error: ${result.failed}.`;
     }
   } catch (err) {
     state.lastSyncMessage = `Error en sincronización: ${err?.message || err}`;
   } finally {
     state.syncing = false;
     await refreshPendingCount();
+    const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
     if (state.session) {
-      renderShell();
+      await loadDashboardData(currentModule.table);
     }
   }
 }
@@ -185,7 +319,7 @@ function renderLogin(errorMsg = '') {
         </button>
         ${
           errorMsg
-            ? `<div style="padding:10px;background:#fef2f2;color:#991b1b;border:1px solid #fecaca;border-radius:8px;font-size:13px;">${errorMsg}</div>`
+            ? `<div style="padding:10px;background:#fef2f2;color:#991b1b;border:1px solid #fecaca;border-radius:8px;font-size:13px;">${escapeHtml(errorMsg)}</div>`
             : ''
         }
       </form>
@@ -214,97 +348,198 @@ function renderLogin(errorMsg = '') {
       state.session = data.session;
       state.profile = data.user ? await loadProfile(data.user.id) : null;
       await refreshPendingCount();
-      renderShell();
+      const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
+      await loadDashboardData(currentModule.table);
     } catch (err) {
       renderLogin(err?.message || 'Error inesperado al iniciar sesión.');
     }
   });
 }
 
-function getModuleFields(moduleId) {
-  switch (moduleId) {
-    case 'herd':
-      return [
-        { name: 'tag_code', label: 'Arete / Chapa', type: 'text', required: true, placeholder: 'SM-001' },
-        { name: 'sex', label: 'Sexo', type: 'text', required: true, placeholder: 'Hembra / Macho' },
-        { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Vaca / Novilla / Maute' }
-      ];
-    case 'milk':
-      return [
-        { name: 'tag_code', label: 'Arete / Lote', type: 'text', required: true, placeholder: 'Lote Mañana' },
-        { name: 'liters', label: 'Litros', type: 'number', required: true, placeholder: '12.5' },
-        { name: 'shift', label: 'Jornada', type: 'text', required: true, placeholder: 'AM / PM' }
-      ];
-    case 'finance':
-      return [
-        { name: 'concept', label: 'Concepto', type: 'text', required: true, placeholder: 'Concentrado / Venta leche' },
-        { name: 'amount_usd', label: 'Monto USD', type: 'number', required: true, placeholder: '100' },
-        { name: 'entry_type', label: 'Tipo', type: 'text', required: true, placeholder: 'ingreso / gasto' }
-      ];
-    case 'paddocks':
-      return [
-        { name: 'name', label: 'Potrero', type: 'text', required: true, placeholder: 'Potrero 01' },
-        { name: 'forage', label: 'Pasto / Forraje', type: 'text', required: true, placeholder: 'Massai / Cuba 22' },
-        { name: 'status', label: 'Estado', type: 'text', required: true, placeholder: 'En descanso / Pastoreo' }
-      ];
-    default:
-      return [
-        { name: 'tag_code', label: 'Animal / Referencia', type: 'text', required: true, placeholder: 'SM-001' },
-        { name: 'event_type', label: 'Evento', type: 'text', required: true, placeholder: 'Vacunación / Servicio' },
-        { name: 'notes', label: 'Observaciones', type: 'text', required: false, placeholder: 'Detalle opcional' }
-      ];
+function buildCombinedRows(currentModule) {
+  const remoteRows = Array.isArray(state.rowsByTable[currentModule.table])
+    ? state.rowsByTable[currentModule.table].map((row) => ({
+        ...row,
+        _sync_status: 'Supabase'
+      }))
+    : [];
+
+  const localPendingRows = state.pendingOps
+    .filter((op) => op.table === currentModule.table)
+    .map((op) => ({
+      id: `queue-${op.id}`,
+      ...(op.payload || {}),
+      _sync_status: 'Pendiente sync'
+    }));
+
+  const combined = [...localPendingRows, ...remoteRows];
+  const q = state.searchQuery.trim().toLowerCase();
+  if (!q) return combined;
+
+  return combined.filter((row) =>
+    Object.values(row).some((val) => String(val ?? '').toLowerCase().includes(q))
+  );
+}
+
+function renderTable(currentModule, rows) {
+  const tableErr = state.tableErrors[currentModule.table];
+  if (tableErr && rows.length === 0) {
+    return `
+      <div style="padding:14px;background:#fef2f2;color:#991b1b;border:1px solid #fecaca;border-radius:8px;font-size:13px;">
+        No se pudo leer <strong>public.${escapeHtml(currentModule.table)}</strong>: ${escapeHtml(tableErr)}
+      </div>
+    `;
   }
+
+  if (rows.length === 0) {
+    return `
+      <div style="padding:18px;text-align:center;color:#6b7280;background:#f9fafb;border:1px dashed #d1d5db;border-radius:8px;">
+        No hay registros en <strong>${escapeHtml(currentModule.table)}</strong> que coincidan con el filtro.
+      </div>
+    `;
+  }
+
+  const preferredCols = ['_sync_status', ...currentModule.fields.map((f) => f.name), 'created_at'];
+  const extraKeys = Object.keys(rows[0]).filter(
+    (k) => !preferredCols.includes(k) && k !== 'created_by' && k !== 'id'
+  );
+  const columns = [...preferredCols, ...extraKeys.slice(0, 3)];
+
+  return `
+    <div style="overflow-x:auto;border:1px solid #e5e7eb;border-radius:10px;">
+      <table style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead>
+          <tr style="background:#f3f4f6;text-align:left;">
+            ${columns
+              .map(
+                (col) =>
+                  `<th style="padding:10px 12px;border-bottom:1px solid #e5e7eb;color:#111827;white-space:nowrap;">${escapeHtml(
+                    col === '_sync_status' ? 'Estado' : col
+                  )}</th>`
+              )
+              .join('')}
+          </tr>
+        </thead>
+        <tbody>
+          ${rows
+            .map((row) => {
+              const isPending = row._sync_status === 'Pendiente sync';
+              return `
+                <tr style="background:${isPending ? '#fffbeb' : '#ffffff'};">
+                  ${columns
+                    .map((col) => {
+                      const val = row[col];
+                      if (col === '_sync_status') {
+                        return `<td style="padding:9px 12px;border-bottom:1px solid #f3f4f6;white-space:nowrap;">
+                          <span style="padding:2px 8px;border-radius:999px;font-weight:700;font-size:11px;background:${
+                            isPending ? '#fef3c7' : '#dcfce7'
+                          };color:${isPending ? '#92400e' : '#166534'};">${escapeHtml(val)}</span>
+                        </td>`;
+                      }
+                      const formatted =
+                        col === 'created_at' && val
+                          ? new Date(val).toLocaleString('es-VE')
+                          : val ?? '—';
+                      return `<td style="padding:9px 12px;border-bottom:1px solid #f3f4f6;color:#374151;">${escapeHtml(formatted)}</td>`;
+                    })
+                    .join('')}
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
 }
 
 function renderShell() {
   const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
-  const fields = getModuleFields(currentModule.id);
   const displayName = state.profile?.full_name || state.session?.user?.email || 'Usuario';
   const roleLabel = state.profile?.role_id || 'sin rol';
+  const rows = buildCombinedRows(currentModule);
+
+  const animalsKpi = state.kpis.animalsCount ?? '—';
+  const milkKpi =
+    state.kpis.milkLiters === null ? '—' : `${state.kpis.milkLiters.toFixed(1)} L`;
+  const financeKpi =
+    state.kpis.financeBalanceUsd === null
+      ? '—'
+      : `$${state.kpis.financeBalanceUsd.toFixed(2)}`;
 
   appEl.innerHTML = `
-    <section style="max-width:980px;margin:24px auto;padding:20px;background:#ffffff;border:1px solid #d1d5db;border-radius:12px;">
+    <section style="max-width:1120px;margin:24px auto;padding:20px;background:#ffffff;border:1px solid #d1d5db;border-radius:12px;">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px;">
         <div>
-          <h2 style="margin:0;color:#14532d;">Finca San Mateo — ${currentModule.label}</h2>
-          <small style="color:#4b5563;">Usuario: ${displayName} (${roleLabel})</small>
+          <h2 style="margin:0;color:#14532d;">Finca San Mateo — ${escapeHtml(currentModule.label)}</h2>
+          <small style="color:#4b5563;">Usuario: ${escapeHtml(displayName)} (${escapeHtml(roleLabel)}) · Tabla: public.${escapeHtml(currentModule.table)}</small>
         </div>
-        <button
-          id="logout-btn"
-          type="button"
-          style="padding:8px 14px;background:#e5e7eb;color:#111827;border:none;border-radius:8px;cursor:pointer;font-weight:600;"
-        >
-          Cerrar sesión
-        </button>
+        <div style="display:flex;gap:8px;">
+          <button
+            id="refresh-data-btn"
+            type="button"
+            style="padding:8px 12px;background:#f3f4f6;color:#111827;border:1px solid #d1d5db;border-radius:8px;cursor:pointer;font-weight:600;"
+          >
+            ${state.loadingData ? 'Cargando...' : 'Actualizar'}
+          </button>
+          <button
+            id="logout-btn"
+            type="button"
+            style="padding:8px 14px;background:#e5e7eb;color:#111827;border:none;border-radius:8px;cursor:pointer;font-weight:600;"
+          >
+            Cerrar sesión
+          </button>
+        </div>
       </div>
 
-      <nav style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px;">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:18px;">
+        <div style="padding:14px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb;">
+          <div style="font-size:12px;color:#4b5563;font-weight:600;">Rebaño registrado</div>
+          <div style="font-size:22px;font-weight:800;color:#14532d;margin-top:4px;">${escapeHtml(animalsKpi)}</div>
+        </div>
+        <div style="padding:14px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb;">
+          <div style="font-size:12px;color:#4b5563;font-weight:600;">Leche acumulada</div>
+          <div style="font-size:22px;font-weight:800;color:#14532d;margin-top:4px;">${escapeHtml(milkKpi)}</div>
+        </div>
+        <div style="padding:14px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb;">
+          <div style="font-size:12px;color:#4b5563;font-weight:600;">Balance USD</div>
+          <div style="font-size:22px;font-weight:800;color:#14532d;margin-top:4px;">${escapeHtml(financeKpi)}</div>
+        </div>
+        <div style="padding:14px;border:1px solid #e5e7eb;border-radius:10px;background:#fffbeb;">
+          <div style="font-size:12px;color:#92400e;font-weight:600;">Cola offline</div>
+          <div style="font-size:22px;font-weight:800;color:#92400e;margin-top:4px;">${state.pendingOps.length}</div>
+        </div>
+      </div>
+
+      <nav style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px;">
         ${MODULES.map((m) => {
           const active = m.id === currentModule.id;
           return `
             <button
               type="button"
               data-module="${m.id}"
-              style="padding:8px 14px;border-radius:8px;border:1px solid #166534;cursor:pointer;font-weight:600;background:${active ? '#166534' : '#ffffff'};color:${active ? '#ffffff' : '#166534'};"
+              style="padding:8px 14px;border-radius:8px;border:1px solid #166534;cursor:pointer;font-weight:600;background:${
+                active ? '#166534' : '#ffffff'
+              };color:${active ? '#ffffff' : '#166534'};"
             >
-              ${m.label}
+              ${escapeHtml(m.label)}
             </button>
           `;
         }).join('')}
       </nav>
 
-      <form id="module-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:end;">
-        ${fields
+      <form id="module-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;margin-bottom:16px;">
+        ${currentModule.fields
           .map(
             (f) => `
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:14px;font-weight:600;">
-            ${f.label}
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+            ${escapeHtml(f.label)}
             <input
               name="${f.name}"
               type="${f.type}"
               step="${f.type === 'number' ? 'any' : ''}"
               ${f.required ? 'required' : ''}
-              placeholder="${f.placeholder}"
+              placeholder="${escapeHtml(f.placeholder)}"
               style="padding:10px;border:1px solid #9ca3af;border-radius:8px;"
             />
           </label>
@@ -320,18 +555,42 @@ function renderShell() {
         </button>
       </form>
 
-      <div id="module-feedback" style="margin-top:16px;font-size:14px;color:#1f2937;">
-        ${state.lastSyncMessage ? `<p style="margin:0;">${state.lastSyncMessage}</p>` : ''}
+      <div id="module-feedback" style="margin-bottom:14px;font-size:14px;color:#1f2937;">
+        ${state.lastSyncMessage ? `<p style="margin:0;font-weight:600;">${escapeHtml(state.lastSyncMessage)}</p>` : ''}
       </div>
+
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+        <strong style="color:#111827;">Registros (${rows.length})</strong>
+        <input
+          id="table-search"
+          type="search"
+          value="${escapeHtml(state.searchQuery)}"
+          placeholder="Buscar en ${escapeHtml(currentModule.label)}..."
+          style="min-width:240px;padding:8px 12px;border:1px solid #9ca3af;border-radius:8px;font-size:13px;"
+        />
+      </div>
+
+      ${renderTable(currentModule, rows)}
     </section>
   `;
 
   document.querySelectorAll('[data-module]').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       state.activeModule = btn.getAttribute('data-module') || 'herd';
       state.lastSyncMessage = '';
-      renderShell();
+      const nextMod = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
+      await loadDashboardData(nextMod.table);
     });
+  });
+
+  document.getElementById('refresh-data-btn')?.addEventListener('click', async () => {
+    await refreshPendingCount();
+    await loadDashboardData(currentModule.table);
+  });
+
+  document.getElementById('table-search')?.addEventListener('input', (e) => {
+    state.searchQuery = e.target.value || '';
+    renderShell();
   });
 
   document.getElementById('logout-btn')?.addEventListener('click', async () => {
@@ -353,12 +612,9 @@ function renderShell() {
     for (const [key, value] of formData.entries()) {
       const trimmed = String(value).trim();
       if (trimmed === '') continue;
+      const isNumber = formEl.querySelector(`[name="${key}"]`)?.getAttribute('type') === 'number';
       const numeric = Number(trimmed);
-      payload[key] =
-        formEl.querySelector(`[name="${key}"]`)?.getAttribute('type') === 'number' &&
-        !Number.isNaN(numeric)
-          ? numeric
-          : trimmed;
+      payload[key] = isNumber && !Number.isNaN(numeric) ? numeric : trimmed;
     }
 
     const feedbackEl = document.getElementById('module-feedback');
@@ -372,9 +628,10 @@ function renderShell() {
       });
       await refreshPendingCount();
       formEl.reset();
+      renderShell();
       if (feedbackEl) {
         feedbackEl.innerHTML =
-          '<p style="margin:0;color:#92400e;font-weight:600;">Guardado en cola offline (IndexedDB). Se enviará al reconectar.</p>';
+          '<p style="margin:0;color:#92400e;font-weight:600;">Guardado en cola offline (IndexedDB). Aparece como Pendiente sync.</p>';
       }
       return;
     }
@@ -385,10 +642,8 @@ function renderShell() {
         throw new Error(error.message);
       }
       formEl.reset();
-      if (feedbackEl) {
-        feedbackEl.innerHTML =
-          '<p style="margin:0;color:#166534;font-weight:600;">Registro guardado en Supabase.</p>';
-      }
+      state.lastSyncMessage = 'Registro guardado en Supabase.';
+      await loadDashboardData(currentModule.table);
     } catch (err) {
       await enqueueOperation({
         module: currentModule.id,
@@ -398,9 +653,8 @@ function renderShell() {
       });
       await refreshPendingCount();
       formEl.reset();
-      if (feedbackEl) {
-        feedbackEl.innerHTML = `<p style="margin:0;color:#92400e;font-weight:600;">Sin respuesta remota (${err?.message || err}). Guardado en cola offline.</p>`;
-      }
+      state.lastSyncMessage = `Sin respuesta remota (${err?.message || err}). Guardado en cola offline.`;
+      renderShell();
     }
   });
 }
@@ -420,6 +674,7 @@ async function initApp() {
   window.addEventListener('offline', () => {
     setNetworkBadge();
     refreshPendingCount();
+    if (state.session) renderShell();
   });
 
   syncBtnEl?.addEventListener('click', () => {
@@ -435,7 +690,8 @@ async function initApp() {
     }
     state.profile = await loadProfile(session.user.id);
     await refreshPendingCount();
-    renderShell();
+    const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
+    await loadDashboardData(currentModule.table);
   });
 
   try {
@@ -446,7 +702,8 @@ async function initApp() {
     }
     state.session = data.session;
     state.profile = await loadProfile(data.session.user.id);
-    renderShell();
+    const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
+    await loadDashboardData(currentModule.table);
   } catch (err) {
     console.error('Error al inicializar sesión:', err);
     renderLogin('No se pudo verificar la sesión. Intenta ingresar manualmente.');
