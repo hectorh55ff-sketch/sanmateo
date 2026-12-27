@@ -191,12 +191,13 @@ function normalizePayloadForTable(table, payload, userId) {
   }
 
   if (table === 'paddocks') {
+    delete clean.created_by;
+    delete clean.recorded_by;
     const allowedStatus = new Set(['ocupado', 'descanso', 'mantenimiento']);
     const statusVal = String(clean.status || 'descanso').trim().toLowerCase();
     return {
       ...clean,
       status: allowedStatus.has(statusVal) ? statusVal : 'descanso',
-      created_by: clean.created_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
     };
   }
@@ -366,7 +367,7 @@ async function executeOperation(op) {
   );
 
   if (table === 'milk_records' && !normalizedPayload.animal_id) {
-    throw new Error('Falta animal_id en registro de ordeño (limpia registros viejos de IndexedDB).');
+    throw new Error('Falta animal_id en registro de ordeño.');
   }
 
   if (action === 'upsert') {
