@@ -206,6 +206,7 @@ const state = {
   profile: null,
   activeModule: 'herd',
   searchQuery: '',
+  categoryFilter: '',
   onlyNearCalving: false,
   syncing: false,
   loadingData: false,
@@ -393,6 +394,15 @@ function isNearCalvingRow(row) {
   if (info.daysLeft !== null && info.daysLeft <= 45) return true;
   const months = Number(row?.pregnancy_months);
   return Number.isFinite(months) && months >= 7.5;
+}
+
+function getCalvingSortRank(row) {
+  if (row?.reproductive_status !== 'prenada') return 2;
+  const info = computeCalvingInfo(row);
+  if (info.daysLeft !== null && Number.isFinite(info.daysLeft)) {
+    return 0;
+  }
+  return 1;
 }
 
 function appendAuditEntry(animalId, { title, details, eventAt }) {
@@ -1189,16 +1199,51 @@ function buildCombinedRows(currentModule) {
 
   let combined = [...localPendingRows, ...remoteRows];
 
-  if (currentModule.id === 'herd' && state.onlyNearCalving) {
-    combined = combined.filter(isNearCalvingRow);
+  if (currentModule.id === 'herd') {
+    if (state.categoryFilter) {
+      const targetCat = state.categoryFilter.toLowerCase();
+      combined = combined.filter(
+        (row) => String(row.category || '').trim().toLowerCase() === targetCat
+      );
+    }
+    if (state.onlyNearCalving) {
+      combined = combined.filter(isNearCalvingRow);
+    }
   }
 
   const q = state.searchQuery.trim().toLowerCase();
-  if (!q) return combined;
+  if (q) {
+    combined = combined.filter((row) =>
+      Object.values(row).some((val) => String(val ?? '').toLowerCase().includes(q))
+    );
+  }
 
-  return combined.filter((row) =>
-    Object.values(row).some((val) => String(val ?? '').toLowerCase().includes(q))
-  );
+  if (currentModule.id === 'herd') {
+    combined = combined
+      .map((row, index) => ({ row, index }))
+      .sort((a, b) => {
+        const rankA = getCalvingSortRank(a.row);
+        const rankB = getCalvingSortRank(b.row);
+        if (rankA !== rankB) return rankA - rankB;
+
+        if (rankA === 0) {
+          const daysA = computeCalvingInfo(a.row).daysLeft;
+          const daysB = computeCalvingInfo(b.row).daysLeft;
+          if (daysA !== daysB) return daysA - daysB;
+        }
+
+        if (rankA === 1) {
+          const monthsA = Number(a.row.pregnancy_months ?? -1);
+          const monthsB = Number(b.row.pregnancy_months ?? -1);
+          if (monthsA !== monthsB) return monthsB - monthsA;
+        }
+
+        return a.index - b.index;
+      })
+      .map((entry) => entry.row);
+  }
+
+  return combined;
 }
 
 function renderTable(currentModule, rows) {
@@ -1213,7 +1258,7 @@ function renderTable(currentModule, rows) {
 
   if (rows.length === 0) {
     return `
-      <div style="padding:18px;text-align:center;color:#6b7280;background:#f9fafb;border:1px dashed #d1d5db;border-radius:8px;">
+      <div style="padding:18px;text-center;color:#6b7280;background:#f9fafb;border:1px dashed #d1d5db;border-radius:8px;">
         No hay registros en <strong>${escapeHtml(currentModule.table)}</strong> que coincidan con el filtro.
       </div>
     `;
@@ -1584,6 +1629,23 @@ async function renderShell() {
       ? (state.rowsByTable.animals || []).filter(isNearCalvingRow).length
       : 0;
 
+  const herdCategoryOptions =
+    currentModule.id === 'herd'
+      ? Array.from(
+          new Set(
+            [
+              ...(state.categories || []),
+              ...(state.rowsByTable.animals || []).map((r) => r.category),
+              ...state.pendingOps
+                .filter((op) => op.table === 'animals')
+                .map((op) => op.payload?.category)
+            ]
+              .map((c) => String(c || '').trim())
+              .filter(Boolean)
+          )
+        ).sort((a, b) => a.localeCompare(b, 'es'))
+      : [];
+
   const writePerm = getModuleWritePermission(currentModule.id);
   const canWriteCurrent = !writePerm || can(writePerm);
 
@@ -1732,13 +1794,34 @@ async function renderShell() {
                     : ''
                 }
               </div>
-              <input
-                id="table-search"
-                type="search"
-                value="${escapeHtml(state.searchQuery)}"
-                placeholder="Buscar en ${escapeHtml(currentModule.label)}..."
-                style="min-width:240px;padding:8px 12px;border:1px solid #9ca3af;border-radius:8px;font-size:13px;"
-              />
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                ${
+                  currentModule.id === 'herd'
+                    ? `<select
+                        id="category-filter"
+                        aria-label="Filtrar por categoría"
+                        style="min-width:185px;padding:8px 10px;border:1px solid #9ca3af;border-radius:8px;font-size:13px;background:#ffffff;color:#111827;"
+                      >
+                        <option value="">Todas las categorías</option>
+                        ${herdCategoryOptions
+                          .map(
+                            (cat) =>
+                              `<option value="${escapeHtml(cat)}" ${
+                                state.categoryFilter.toLowerCase() === cat.toLowerCase() ? 'selected' : ''
+                              }>${escapeHtml(cat)}</option>`
+                          )
+                          .join('')}
+                      </select>`
+                    : ''
+                }
+                <input
+                  id="table-search"
+                  type="search"
+                  value="${escapeHtml(state.searchQuery)}"
+                  placeholder="Buscar en ${escapeHtml(currentModule.label)}..."
+                  style="min-width:240px;padding:8px 12px;border:1px solid #9ca3af;border-radius:8px;font-size:13px;"
+                />
+              </div>
             </div>
 
             ${renderTable(currentModule, rows)}
@@ -1763,6 +1846,11 @@ async function renderShell() {
     await renderShell();
   });
 
+  document.getElementById('category-filter')?.addEventListener('change', (e) => {
+    state.categoryFilter = e.target.value || '';
+    renderShell();
+  });
+
   document.querySelectorAll('[data-lightbox-url]').forEach((img) => {
     img.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -1784,6 +1872,7 @@ async function renderShell() {
   document.querySelectorAll('[data-module]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.activeModule = btn.getAttribute('data-module') || 'herd';
+      state.categoryFilter = '';
       state.onlyNearCalving = false;
       state.selectedAnimalProfile = null;
       state.editingAnimal = false;
@@ -1816,6 +1905,7 @@ async function renderShell() {
     await supabase.auth.signOut();
     state.session = null;
     state.profile = null;
+    state.categoryFilter = '';
     state.onlyNearCalving = false;
     state.selectedAnimalProfile = null;
     state.editingAnimal = false;
@@ -2322,6 +2412,7 @@ async function initApp() {
     state.session = session;
     if (!session) {
       state.profile = null;
+      state.categoryFilter = '';
       state.onlyNearCalving = false;
       state.selectedAnimalProfile = null;
       state.editingAnimal = false;
