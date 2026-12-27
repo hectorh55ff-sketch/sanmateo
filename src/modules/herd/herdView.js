@@ -21,6 +21,7 @@ export function renderAnimalDrawer(
     animal = {},
     weaningStats = {},
     weanings = [],
+    ownWeanings = [],
     weighings = [],
     offspring = [],
     healthApplications = [],
@@ -28,6 +29,13 @@ export function renderAnimalDrawer(
     photos = []
   } = profile || {};
 
+  const calfOwnWeanings = Array.isArray(ownWeanings) && ownWeanings.length
+    ? ownWeanings
+    : offspring.length === 0
+      ? weanings
+      : [];
+
+  const isWeanedOffspringView = offspring.length === 0 && calfOwnWeanings.length > 0;
   const latestWeaning = weaningStats.latest;
   const unweanedCalves = offspring.filter(
     (c) => !c.isWeaned && c.status !== 'destetado' && c.status !== 'destetada'
@@ -48,6 +56,52 @@ export function renderAnimalDrawer(
     const match = animalsOptions.find((o) => String(o.id) === String(id));
     return match?.code || match?.label || '';
   };
+
+  const weaningTabCount = isWeanedOffspringView
+    ? 0
+    : offspring.length + weanings.length;
+
+  const kpiCardsHtml = isWeanedOffspringView
+    ? `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px;">
+        <div style="padding:10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;">
+          <div style="font-size:11px;color:#166534;">Condición</div>
+          <div style="font-size:18px;font-weight:700;color:#14532d;">Destetada</div>
+        </div>
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">Fecha destete</div>
+          <div style="font-size:18px;font-weight:700;">${esc(calfOwnWeanings[0]?.weaning_date || '—')}</div>
+        </div>
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">Peso al destete</div>
+          <div style="font-size:18px;font-weight:700;">${calfOwnWeanings[0]?.weaning_weight_kg != null ? `${Number(calfOwnWeanings[0].weaning_weight_kg).toFixed(1)} kg` : '—'}</div>
+        </div>
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">Peso actual</div>
+          <div style="font-size:18px;font-weight:700;">${animal.last_weight_kg != null ? `${Number(animal.last_weight_kg).toFixed(1)} kg` : '—'}</div>
+        </div>
+      </div>
+    `
+    : `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px;">
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">Días prom. destete</div>
+          <div style="font-size:18px;font-weight:700;">${weaningStats.avgAgeDays != null ? `${Math.round(weaningStats.avgAgeDays)} d` : '—'}</div>
+        </div>
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">Peso destete prom.</div>
+          <div style="font-size:18px;font-weight:700;">${weaningStats.avgWeightKg != null ? `${Number(weaningStats.avgWeightKg).toFixed(1)} kg` : '—'}</div>
+        </div>
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">GDP destete</div>
+          <div style="font-size:18px;font-weight:700;">${weaningStats.avgAdgKgDay != null ? `${Number(weaningStats.avgAdgKgDay).toFixed(2)} kg/d` : '—'}</div>
+        </div>
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">Precio / Valor destete</div>
+          <div style="font-size:18px;font-weight:700;">${latestWeaning?.price_usd != null ? `$${Number(latestWeaning.price_usd).toFixed(2)}` : '—'}</div>
+        </div>
+      </div>
+    `;
 
   return `
     <div id="herd-drawer" style="margin-top:16px;padding:16px;border:1px solid #cbd5e1;border-radius:12px;background:#f8fafc;">
@@ -75,6 +129,13 @@ export function renderAnimalDrawer(
 
         <div style="display:flex;flex-wrap:wrap;gap:6px;">
           ${
+            animal.dam_id
+              ? `<button type="button" data-open-animal="${esc(animal.dam_id)}" style="padding:6px 12px;border:1px solid #166534;border-radius:8px;background:#f0fdf4;color:#166534;font-size:12px;font-weight:700;cursor:pointer;">
+                  Ver ficha de la madre (${esc(findAnimalCode(animal.dam_id) || 'Madre')})
+                </button>`
+              : ''
+          }
+          ${
             canWrite && animal.id
               ? `
                 <button type="button" data-edit-animal style="padding:6px 12px;border:1px solid #0f766e;border-radius:8px;background:${
@@ -99,31 +160,14 @@ export function renderAnimalDrawer(
           : ''
       }
 
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px;">
-        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
-          <div style="font-size:11px;color:#64748b;">Días prom. destete</div>
-          <div style="font-size:18px;font-weight:700;">${weaningStats.avgAgeDays != null ? `${Math.round(weaningStats.avgAgeDays)} d` : '—'}</div>
-        </div>
-        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
-          <div style="font-size:11px;color:#64748b;">Peso destete prom.</div>
-          <div style="font-size:18px;font-weight:700;">${weaningStats.avgWeightKg != null ? `${Number(weaningStats.avgWeightKg).toFixed(1)} kg` : '—'}</div>
-        </div>
-        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
-          <div style="font-size:11px;color:#64748b;">GDP destete</div>
-          <div style="font-size:18px;font-weight:700;">${weaningStats.avgAdgKgDay != null ? `${Number(weaningStats.avgAdgKgDay).toFixed(2)} kg/d` : '—'}</div>
-        </div>
-        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
-          <div style="font-size:11px;color:#64748b;">Precio / Valor destete</div>
-          <div style="font-size:18px;font-weight:700;">${latestWeaning?.price_usd != null ? `$${Number(latestWeaning.price_usd).toFixed(2)}` : '—'}</div>
-        </div>
-      </div>
+      ${kpiCardsHtml}
 
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
         ${[
           ['logbook', `Bitácora (${logbook.length})`],
           ['health', `Sanidad / Vacunas (${healthApplications.length})`],
           ['weights', `Pesajes (${weighings.length})`],
-          ['weaning', `Crías y Destete (${offspring.length + weanings.length})`],
+          ['weaning', isWeanedOffspringView ? 'Destete (1)' : `Crías y Destete (${weaningTabCount})`],
           ['photos', `Fotos (${photoCount})`]
         ]
           .map(
@@ -138,7 +182,20 @@ export function renderAnimalDrawer(
 
       ${renderTabBody(
         activeTab,
-        { animal, weanings, weighings, offspring, unweanedCalves, healthApplications, logbook, photos, weaningDetail },
+        {
+          animal,
+          weanings,
+          calfOwnWeanings,
+          isWeanedOffspringView,
+          weighings,
+          offspring,
+          unweanedCalves,
+          healthApplications,
+          logbook,
+          photos,
+          weaningDetail,
+          findAnimalCode
+        },
         canWrite
       )}
     </div>
@@ -330,7 +387,20 @@ function renderWeaningDetailCard(detail) {
 }
 
 function renderTabBody(tab, data, canWrite) {
-  const { animal, weanings, weighings, offspring, unweanedCalves, healthApplications, logbook, photos, weaningDetail } = data;
+  const {
+    animal,
+    weanings,
+    calfOwnWeanings,
+    isWeanedOffspringView,
+    weighings,
+    offspring,
+    unweanedCalves,
+    healthApplications,
+    logbook,
+    photos,
+    weaningDetail,
+    findAnimalCode
+  } = data;
 
   if (tab === 'photos') {
     const rawPhotos = Array.isArray(photos) ? photos : [];
@@ -424,6 +494,35 @@ function renderTabBody(tab, data, canWrite) {
   }
 
   if (tab === 'weaning') {
+    if (isWeanedOffspringView) {
+      const w = calfOwnWeanings[0] || {};
+      const damCode = findAnimalCode(animal.dam_id);
+      return `
+        <div style="padding:14px;background:#ffffff;border:1px solid #bbf7d0;border-radius:10px;">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;">
+            <div>
+              <strong style="color:#14532d;font-size:14px;">Animal destetado</strong>
+              <div style="font-size:12px;color:#475569;">Este animal figura como cría destetada; no tiene historial de destetes de camada propio.</div>
+            </div>
+            ${
+              animal.dam_id
+                ? `<button type="button" data-open-animal="${esc(animal.dam_id)}" style="padding:6px 12px;border:1px solid #166534;border-radius:7px;background:#f0fdf4;color:#166534;font-size:12px;font-weight:700;cursor:pointer;">
+                    Ver ficha de la madre ${damCode ? `(${esc(damCode)})` : ''}
+                  </button>`
+                : ''
+            }
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;font-size:12.5px;">
+            <div><strong>Fecha:</strong> ${esc(w.weaning_date || '—')}</div>
+            <div><strong>Días:</strong> ${esc(w.weaning_age_days ?? '—')}</div>
+            <div><strong>Peso destete:</strong> ${w.weaning_weight_kg != null ? `${esc(w.weaning_weight_kg)} kg` : '—'}</div>
+            <div><strong>Valor:</strong> ${w.price_usd != null ? `$${esc(Number(w.price_usd).toFixed(2))}` : '—'} (${esc(w.price_type || '—')})</div>
+          </div>
+          ${w.notes ? `<div style="margin-top:8px;font-size:12px;color:#334155;"><strong>Notas:</strong> ${esc(w.notes)}</div>` : ''}
+        </div>
+      `;
+    }
+
     const calfOptions = [
       { id: animal.id, label: `Madre / Ficha actual (${animal.code || animal.id})` },
       ...offspring.map((c) => ({
