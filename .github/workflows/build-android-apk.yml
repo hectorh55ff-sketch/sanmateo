@@ -13,12 +13,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -29,9 +29,15 @@ jobs:
       - name: Prepare Capacitor project if missing
         run: |
           if [ ! -f package.json ]; then
-            npm init -y
+            cat <<'EOF' > package.json
+          {
+            "name": "finca-san-mateo",
+            "version": "1.0.0",
+            "private": true
+          }
+          EOF
           fi
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
             cat <<'EOF' > capacitor.config.json
           {
