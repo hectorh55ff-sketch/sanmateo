@@ -1,11 +1,11 @@
 import { enqueueOperation } from '../../core/offlineQueue.js';
 
 export async function listAnimals(supabase, { status = 'activo' } = {}) {
-  const { data, error } = await supabase
-    .from('animals')
-    .select('*')
-    .eq('status', status)
-    .order('code', { ascending: true });
+  let query = supabase.from('animals').select('*').order('code', { ascending: true });
+  if (status && status !== 'todos') {
+    query = query.eq('status', status);
+  }
+  const { data, error } = await query;
   if (error) throw error;
   return data || [];
 }
@@ -50,11 +50,7 @@ export async function saveAnimal(
     });
   }
 
-  const { data, error } = await supabase
-    .from('animals')
-    .insert(row)
-    .select()
-    .single();
+  const { data, error } = await supabase.from('animals').insert(row).select().single();
   if (error) throw error;
   return data;
 }
@@ -84,11 +80,7 @@ export async function recordWeighing(
     });
   }
 
-  const { data, error } = await supabase
-    .from('weighings')
-    .insert(row)
-    .select()
-    .single();
+  const { data, error } = await supabase.from('weighings').insert(row).select().single();
   if (error) throw error;
 
   await supabase
@@ -97,6 +89,173 @@ export async function recordWeighing(
     .eq('id', animalId);
 
   return data;
+}
+
+export async function recordWeaning(
+  supabase,
+  {
+    animalId,
+    weaningDate,
+    weaningWeightKg = null,
+    weaningAgeDays = null,
+    priceUsd = null,
+    priceVes = null,
+    priceType = 'estimated_market',
+    destinationPaddockId = null,
+    notes = null,
+    actorId,
+    channel,
+    isOnline
+  }
+) {
+  const row = {
+    client_id: crypto.randomUUID(),
+    animal_id: animalId,
+    weaning_date: weaningDate,
+    weaning_weight_kg: weaningWeightKg !== null && weaningWeightKg !== '' ? Number(weaningWeightKg) : null,
+    weaning_age_days: weaningAgeDays !== null && weaningAgeDays !== '' ? Number(weaningAgeDays) : null,
+    price_usd: priceUsd !== null && priceUsd !== '' ? Number(priceUsd) : null,
+    price_ves: priceVes !== null && priceVes !== '' ? Number(priceVes) : null,
+    price_type: priceType,
+    destination_paddock_id: destinationPaddockId || null,
+    notes: notes || null,
+    created_by: actorId
+  };
+
+  if (!isOnline) {
+    return enqueueOperation({
+      module: 'herd',
+      table: 'animal_weanings',
+      action: 'insert',
+      deviceChannel: channel,
+      payload: row
+    });
+  }
+
+  const { data, error } = await supabase.from('animal_weanings').insert(row).select().single();
+  if (error) throw error;
+  return data;
+}
+
+export async function setAnimalStatus(
+  supabase,
+  { animalId, status, actorId, isOnline }
+) {
+  const payload = {
+    id: animalId,
+    status,
+    updated_at: new Date().toISOString()
+  };
+
+  if (!isOnline) {
+    return enqueueOperation({
+      module: 'herd',
+      table: 'animals',
+      action: 'update',
+      payload
+    });
+  }
+
+  const { data, error } = await supabase
+    .from('animals')
+    .update({ status, updated_at: payload.updated_at })
+    .eq('id', animalId)
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function getAnimalProfile(supabase, animalId) {
+  const [
+    animalRes,
+    weighingsRes,
+    weaningsRes,
+    offspringRes,
+    healthRes,
+    financeRes,
+    photosRes,
+    logbookRes
+  ] = await Promise.allSettled([
+    supabase.from('animals').select('*').eq('id', animalId).single(),
+    supabase.from('weighings').select('*').eq('animal_id', animalId).order('weighed_at', { ascending: false }),
+    supabase.from('animal_weanings').select('*').eq('animal_id', animalId).order('weaning_date', { ascending: false }),
+    supabase.from('animals').select('id, code, name, sex, category, status, birth_date, last_weight_kg').or(`dam_id.eq.${animalId},sire_id.eq.${animalId}`),
+    supabase.from('health_applications').select('*, health_events(*)').eq('animal_id', animalId).order('created_at', { ascending: false }),
+    supabase.from('finance_transactions').select('*').eq('animal_id', animalId).order('tx_date', { ascending: false }),
+    supabase.from('animal_photos').select('*').eq('animal_id', animalId).order('taken_at', { ascending: false }),
+    supabase.from('animal_logbook_view').select('*').eq('animal_id', animalId).order('event_at', { ascending: false }).limit(100)
+  ]);
+
+  const animal = animalRes.status === 'fulfilled' ? animalRes.value.data : null;
+  if (!animal) {
+    throw animalRes.reason || animalRes.value?.error || new Error('Animal no encontrado.');
+  }
+
+  const weighings = weighingsRes.status === 'fulfilled' ? weighingsRes.value.data || [] : [];
+  const weanings = weaningsRes.status === 'fulfilled' ? weaningsRes.value.data || [] : [];
+  const offspring = offspringRes.status === 'fulfilled' ? offspringRes.value.data || [] : [];
+  const healthApplications = healthRes.status === 'fulfilled' ? healthRes.value.data || [] : [];
+  const financeTx = financeRes.status === 'fulfilled' ? financeRes.value.data || [] : [];
+  const photos = photosRes.status === 'fulfilled' ? photosRes.value.data || [] : [];
+  const logbook = logbookRes.status === 'fulfilled' ? logbookRes.value.data || [] : [];
+
+  return {
+    animal,
+    weighings,
+    weanings,
+    weaningStats: computeWeaningStats(animal, weighings, weanings),
+    offspring,
+    healthApplications,
+    financeTx,
+    photos,
+    logbook
+  };
+}
+
+export function computeWeaningStats(animal, weighings = [], weanings = []) {
+  if (!weanings.length) {
+    return {
+      count: 0,
+      avgAgeDays: null,
+      avgWeightKg: null,
+      avgAdgKgDay: null,
+      avgPriceUsd: null,
+      totalPriceUsd: 0,
+      latest: null
+    };
+  }
+
+  const birthMs = animal?.birth_date ? new Date(animal.birth_date).getTime() : null;
+  const birthWeight = weighings.length ? Number(weighings[weighings.length - 1].weight_kg) : null;
+
+  const enriched = weanings.map((w) => {
+    const weaningMs = w.weaning_date ? new Date(w.weaning_date).getTime() : null;
+    const computedDays =
+      w.weaning_age_days ??
+      (birthMs && weaningMs ? Math.max(0, Math.round((weaningMs - birthMs) / 86400000)) : null);
+    const weight = w.weaning_weight_kg != null ? Number(w.weaning_weight_kg) : null;
+    const adg =
+      computedDays && computedDays > 0 && weight != null && birthWeight != null
+        ? (weight - birthWeight) / computedDays
+        : null;
+    const priceUsd = w.price_usd != null ? Number(w.price_usd) : null;
+    const pricePerKgUsd = priceUsd != null && weight ? priceUsd / weight : null;
+
+    return { ...w, computedDays, weight, adg, priceUsd, pricePerKgUsd };
+  });
+
+  const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+
+  return {
+    count: enriched.length,
+    avgAgeDays: avg(enriched.map((x) => x.computedDays).filter((v) => v != null)),
+    avgWeightKg: avg(enriched.map((x) => x.weight).filter((v) => v != null)),
+    avgAdgKgDay: avg(enriched.map((x) => x.adg).filter((v) => v != null)),
+    avgPriceUsd: avg(enriched.map((x) => x.priceUsd).filter((v) => v != null)),
+    totalPriceUsd: enriched.reduce((sum, x) => sum + (x.priceUsd || 0), 0),
+    latest: enriched[0]
+  };
 }
 
 export async function uploadAnimalPhoto(
@@ -111,10 +270,7 @@ export async function uploadAnimalPhoto(
     .upload(path, file, { upsert: false });
   if (uploadErr) throw uploadErr;
 
-  const { data: urlData } = supabase.storage
-    .from('animal-photos')
-    .getPublicUrl(path);
-
+  const { data: urlData } = supabase.storage.from('animal-photos').getPublicUrl(path);
   const publicUrl = urlData?.publicUrl || null;
   const now = new Date().toISOString();
 
