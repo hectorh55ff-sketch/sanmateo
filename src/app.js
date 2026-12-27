@@ -36,6 +36,9 @@ const DEFAULT_CATEGORIES = [
 ];
 
 const CATEGORIES_STORAGE_KEY = 'sanmateo_animal_categories_v1';
+const PREGNANCY_META_STORAGE_KEY = 'sanmateo_pregnancy_meta_v1';
+const AUDIT_LOG_STORAGE_KEY = 'sanmateo_animal_audit_log_v1';
+const GESTATION_DAYS = 283;
 
 const MODULES = [
   {
@@ -211,6 +214,8 @@ const state = {
   tableErrors: {},
   animalsOptions: [],
   categories: loadLocalCategories(),
+  pregnancyMeta: loadPregnancyMeta(),
+  auditLogByAnimal: loadAuditLog(),
   selectedAnimalProfile: null,
   selectedAnimalTab: 'logbook',
   loadingAnimalProfile: false,
@@ -256,34 +261,263 @@ const adminController = createAdminController({
   }
 });
 
-function isNearCalvingRow(row) {
-  const months = Number(row?.pregnancy_months);
-  return row?.reproductive_status === 'prenada' && Number.isFinite(months) && months >= 7.5;
-}
-
-function loadLocalCategories() {
+function loadJsonStorage(key, fallback) {
   try {
-    const raw = localStorage.getItem(CATEGORIES_STORAGE_KEY);
-    if (!raw) return [...DEFAULT_CATEGORIES];
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length ? parsed : [...DEFAULT_CATEGORIES];
+    return parsed ?? fallback;
   } catch {
-    return [...DEFAULT_CATEGORIES];
+    return fallback;
   }
 }
 
-function saveLocalCategories(list) {
+function saveJsonStorage(key, value) {
   try {
-    localStorage.setItem(CATEGORIES_STORAGE_KEY, JSON.stringify(list));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {
     // Ignorar errores de almacenamiento local
   }
 }
 
+function loadPregnancyMeta() {
+  const data = loadJsonStorage(PREGNANCY_META_STORAGE_KEY, {});
+  return data && typeof data === 'object' ? data : {};
+}
+
+function savePregnancyMeta(map) {
+  saveJsonStorage(PREGNANCY_META_STORAGE_KEY, map);
+}
+
+function loadAuditLog() {
+  const data = loadJsonStorage(AUDIT_LOG_STORAGE_KEY, {});
+  return data && typeof data === 'object' ? data : {};
+}
+
+function saveAuditLog(map) {
+  saveJsonStorage(AUDIT_LOG_STORAGE_KEY, map);
+}
+
+function getAnimalKey(row) {
+  return String(row?.id || row?.client_id || row?.code || '').trim();
+}
+
+function computeCalvingInfo(row) {
+  if (!row || row.reproductive_status !== 'prenada') {
+    return { isPregnant: false, daysLeft: null, estimatedDate: null, currentMonths: null };
+  }
+
+  const key = getAnimalKey(row);
+  const meta = key ? state.pregnancyMeta[key] : null;
+  const rawMonths = Number(row.pregnancy_months);
+
+  let estimatedDateMs = null;
+  if (meta?.estimated_calving_at) {
+    const parsed = new Date(meta.estimated_calving_at).getTime();
+    if (Number.isFinite(parsed)) estimatedDateMs = parsed;
+  }
+
+  if (estimatedDateMs === null && Number.isFinite(rawMonths) && rawMonths >= 0) {
+    const baseMs = meta?.recorded_at
+      ? new Date(meta.recorded_at).getTime()
+      : row.updated_at
+        ? new Date(row.updated_at).getTime()
+        : row.created_at
+          ? new Date(row.created_at).getTime()
+          : Date.now();
+    const elapsedDays = Math.max(0, (Date.now() - baseMs) / 86400000);
+    const initialDaysPregnant = rawMonths * 30.4375;
+    const remainingDays = GESTATION_DAYS - (initialDaysPregnant + elapsedDays);
+    estimatedDateMs = Date.now() + remainingDays * 86400000;
+  }
+
+  if (estimatedDateMs === null) {
+    return {
+      isPregnant: true,
+      daysLeft: null,
+      estimatedDate: null,
+      currentMonths: Number.isFinite(rawMonths) ? rawMonths : null
+    };
+  }
+
+  const daysLeft = Math.round((estimatedDateMs - Date.now()) / 86400000);
+  const daysPregnantNow = Math.max(0, Math.min(10.5, (GESTATION_DAYS - daysLeft) / 30.4375));
+  const estimatedDate = new Date(estimatedDateMs).toISOString().slice(0, 10);
+
+  return {
+    isPregnant: true,
+    daysLeft,
+    estimatedDate,
+    currentMonths: Number(daysPregnantNow.toFixed(1))
+  };
+}
+
+function recordPregnancyMeta(animalIdOrRow, months) {
+  const key = typeof animalIdOrRow === 'string' ? animalIdOrRow : getAnimalKey(animalIdOrRow);
+  if (!key) return;
+  const numMonths = Number(months);
+  if (!Number.isFinite(numMonths) || numMonths < 0) {
+    const next = { ...state.pregnancyMeta };
+    delete next[key];
+    state.pregnancyMeta = next;
+    savePregnancyMeta(next);
+    return;
+  }
+  const now = new Date();
+  const remainingDays = Math.max(0, GESTATION_DAYS - numMonths * 30.4375);
+  const estimatedCalvingAt = new Date(now.getTime() + remainingDays * 86400000).toISOString();
+  const next = {
+    ...state.pregnancyMeta,
+    [key]: {
+      initial_months: numMonths,
+      recorded_at: now.toISOString(),
+      estimated_calving_at: estimatedCalvingAt
+    }
+  };
+  state.pregnancyMeta = next;
+  savePregnancyMeta(next);
+}
+
+function clearPregnancyMeta(animalIdOrRow) {
+  const key = typeof animalIdOrRow === 'string' ? animalIdOrRow : getAnimalKey(animalIdOrRow);
+  if (!key || !state.pregnancyMeta[key]) return;
+  const next = { ...state.pregnancyMeta };
+  delete next[key];
+  state.pregnancyMeta = next;
+  savePregnancyMeta(next);
+}
+
+function isNearCalvingRow(row) {
+  if (row?.reproductive_status !== 'prenada') return false;
+  const info = computeCalvingInfo(row);
+  if (info.daysLeft !== null && info.daysLeft <= 45) return true;
+  const months = Number(row?.pregnancy_months);
+  return Number.isFinite(months) && months >= 7.5;
+}
+
+function appendAuditEntry(animalId, { title, details, eventAt }) {
+  if (!animalId) return;
+  const entry = {
+    id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    category: 'edición',
+    title: title || 'Ficha actualizada',
+    details: details || '',
+    event_at: eventAt || new Date().toISOString()
+  };
+  const current = Array.isArray(state.auditLogByAnimal[animalId])
+    ? state.auditLogByAnimal[animalId]
+    : [];
+  const updated = {
+    ...state.auditLogByAnimal,
+    [animalId]: [entry, ...current].slice(0, 50)
+  };
+  state.auditLogByAnimal = updated;
+  saveAuditLog(updated);
+  return entry;
+}
+
+function buildAnimalDiffSummary(beforeRow, afterPatch) {
+  const fieldLabels = {
+    code: 'Arete',
+    name: 'Nombre',
+    origin_type: 'Origen',
+    sex: 'Sexo',
+    category: 'Categoría',
+    breed: 'Raza',
+    reproductive_status: 'Estado reprod.',
+    pregnancy_months: 'Meses preñez',
+    birth_date: 'Fecha nac.',
+    birth_weight_kg: 'Peso nac.',
+    last_weight_kg: 'Último peso',
+    acquisition_price_usd: 'Precio compra USD',
+    dam_id: 'Madre',
+    sire_id: 'Padre',
+    status: 'Estado',
+    current_photo_url: 'Foto perfil'
+  };
+
+  const changes = [];
+  for (const [key, label] of Object.entries(fieldLabels)) {
+    if (!(key in afterPatch)) continue;
+    const oldVal = beforeRow?.[key] ?? null;
+    const newVal = afterPatch[key] ?? null;
+    if (String(oldVal ?? '') === String(newVal ?? '')) continue;
+    changes.push(`${label}: "${oldVal ?? '—'}" → "${newVal ?? '—'}"`);
+  }
+  return changes;
+}
+
+async function persistAuditLogbookEntry(animalId, changes, actorId) {
+  if (!animalId || !changes.length) return;
+  const details = changes.join(' · ');
+  const entry = appendAuditEntry(animalId, {
+    title: 'Cambios en ficha del animal',
+    details,
+    eventAt: new Date().toISOString()
+  });
+
+  if (!navigator.onLine) return entry;
+
+  try {
+    await supabase.from('animal_logbook').insert({
+      animal_id: animalId,
+      category: 'edición',
+      title: 'Cambios en ficha del animal',
+      details,
+      event_at: entry.event_at,
+      created_by: actorId || null
+    });
+  } catch {
+    // Si la tabla animal_logbook no existe o tiene otro esquema, queda en auditLogByAnimal
+  }
+  return entry;
+}
+
+function enrichProfileWithAudit(profile) {
+  if (!profile?.animal?.id) return profile;
+  const animalId = profile.animal.id;
+  const localEntries = Array.isArray(state.auditLogByAnimal[animalId])
+    ? state.auditLogByAnimal[animalId]
+    : [];
+  const remoteEntries = Array.isArray(profile.logbook) ? profile.logbook : [];
+
+  const seen = new Set(
+    remoteEntries.map((e) => `${e.category || ''}|${e.title || ''}|${e.details || ''}|${String(e.event_at || '').slice(0, 16)}`)
+  );
+  const merged = [...remoteEntries];
+  for (const le of localEntries) {
+    const sig = `${le.category || ''}|${le.title || ''}|${le.details || ''}|${String(le.event_at || '').slice(0, 16)}`;
+    if (!seen.has(sig)) {
+      seen.add(sig);
+      merged.push(le);
+    }
+  }
+  merged.sort((a, b) => new Date(b.event_at || 0) - new Date(a.event_at || 0));
+
+  const calving = computeCalvingInfo(profile.animal);
+  return {
+    ...profile,
+    animal: {
+      ...profile.animal,
+      estimated_calving_date: profile.animal.estimated_calving_date || calving.estimatedDate,
+      calving_days_left: calving.daysLeft
+    },
+    logbook: merged
+  };
+}
+
+function loadLocalCategories() {
+  const parsed = loadJsonStorage(CATEGORIES_STORAGE_KEY, DEFAULT_CATEGORIES);
+  return Array.isArray(parsed) && parsed.length ? parsed : [...DEFAULT_CATEGORIES];
+}
+
+function saveLocalCategories(list) {
+  saveJsonStorage(CATEGORIES_STORAGE_KEY, list);
+}
+
 async function loadCategories() {
   const local = loadLocalCategories();
   state.categories = local;
-
   if (!navigator.onLine) return local;
 
   try {
@@ -299,7 +533,7 @@ async function loadCategories() {
       saveLocalCategories(names);
     }
   } catch {
-    // Si la tabla aún no existe, conserva categorías locales
+    // Conserva locales
   }
   return state.categories;
 }
@@ -317,9 +551,7 @@ async function addCategory(name) {
         { name: clean, sort_order: state.categories.length },
         { onConflict: 'name' }
       );
-    } catch {
-      // Respaldo local ya guardado
-    }
+    } catch {}
   }
 }
 
@@ -330,13 +562,8 @@ async function renameCategory(oldName, newName) {
   saveLocalCategories(state.categories);
   if (navigator.onLine) {
     try {
-      await supabase
-        .from('animal_categories')
-        .update({ name: cleanNew })
-        .eq('name', oldName);
-    } catch {
-      // Respaldo local ya guardado
-    }
+      await supabase.from('animal_categories').update({ name: cleanNew }).eq('name', oldName);
+    } catch {}
   }
 }
 
@@ -347,9 +574,7 @@ async function deleteCategory(name) {
   if (navigator.onLine) {
     try {
       await supabase.from('animal_categories').delete().eq('name', name);
-    } catch {
-      // Respaldo local ya guardado
-    }
+    } catch {}
   }
 }
 
@@ -610,21 +835,14 @@ async function loadProfile(userId) {
       return null;
     }
     return data;
-  } catch (err) {
-    console.warn('Error consultando perfil:', err);
+  } catch {
     return null;
   }
 }
 
 async function fetchTableRows(table) {
-  const { data, error } = await supabase
-    .from(table)
-    .select('*')
-    .limit(100);
-
-  if (error) {
-    throw new Error(error.message);
-  }
+  const { data, error } = await supabase.from(table).select('*').limit(100);
+  if (error) throw new Error(error.message);
   return Array.isArray(data) ? data : [];
 }
 
@@ -715,12 +933,7 @@ async function insertOrUpsert(table, payload) {
     return data;
   }
 
-  let { data, error } = await supabase
-    .from(table)
-    .insert(payload)
-    .select()
-    .maybeSingle();
-
+  let { data, error } = await supabase.from(table).insert(payload).select().maybeSingle();
   if (error && table === 'animals' && /pregnancy_months/i.test(error.message || '')) {
     const fallback = { ...payload };
     delete fallback.pregnancy_months;
@@ -728,16 +941,13 @@ async function insertOrUpsert(table, payload) {
     data = retry.data;
     error = retry.error;
   }
-
   if (error) throw new Error(error.message);
   return data;
 }
 
 async function executeOperation(op) {
   const { table, action, payload } = op;
-  if (!table || !payload) {
-    throw new Error('Operación offline incompleta.');
-  }
+  if (!table || !payload) throw new Error('Operación offline incompleta.');
 
   const normalizedPayload = normalizePayloadForTable(
     table,
@@ -809,7 +1019,6 @@ async function syncPendingQueue() {
 
 async function buildWeaningDetail(targetId, weaningId = null, fallbackWeaning = null) {
   if (!targetId) return null;
-
   const profile = state.selectedAnimalProfile;
   const weaning =
     fallbackWeaning ||
@@ -828,9 +1037,7 @@ async function buildWeaningDetail(targetId, weaningId = null, fallbackWeaning = 
     try {
       const { data } = await supabase.from('animals').select('*').eq('id', targetId).maybeSingle();
       animalRow = data || null;
-    } catch {
-      // Mantiene respaldo local si falla la consulta
-    }
+    } catch {}
   }
 
   return {
@@ -848,7 +1055,8 @@ async function openAnimalProfile(animalId, tab = 'logbook') {
   await renderShell();
 
   try {
-    state.selectedAnimalProfile = await getAnimalProfile(supabase, animalId);
+    const rawProfile = await getAnimalProfile(supabase, animalId);
+    state.selectedAnimalProfile = enrichProfileWithAudit(rawProfile);
   } catch (err) {
     state.lastSyncMessage = `No se pudo cargar la bitácora: ${err?.message || err}`;
     state.selectedAnimalProfile = null;
@@ -941,12 +1149,10 @@ function renderLogin(errorMsg = '') {
     e.preventDefault();
     const email = document.getElementById('login-email')?.value.trim() || '';
     const password = document.getElementById('login-password')?.value || '';
-
     if (submitBtn) {
       submitBtn.disabled = true;
       submitBtn.textContent = 'Ingresando...';
     }
-
     try {
       const { data, error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
@@ -1036,10 +1242,14 @@ function renderTable(currentModule, rows) {
                 const weight = row.last_weight_kg ?? row.birth_weight_kg;
                 const caption = `${row.code || ''}${row.name ? ` · ${row.name}` : ''}`;
 
-                const months = Number(row.pregnancy_months);
+                const calving = computeCalvingInfo(row);
                 const isPregnant = row.reproductive_status === 'prenada';
-                const isNearCalving = isPregnant && Number.isFinite(months) && months >= 7.5;
-                const isDryWindow = isPregnant && Number.isFinite(months) && months >= 6 && months < 7.5;
+                const isNearCalving = isNearCalvingRow(row);
+                const isDryWindow =
+                  isPregnant &&
+                  !isNearCalving &&
+                  ((calving.daysLeft !== null && calving.daysLeft <= 90) ||
+                    (Number(row.pregnancy_months) >= 6 && Number(row.pregnancy_months) < 7.5));
 
                 const reproBadgeStyle = isNearCalving
                   ? 'background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;'
@@ -1049,10 +1259,19 @@ function renderTable(currentModule, rows) {
                       ? 'background:#e0e7ff;color:#1e40af;border:1px solid #a5b4fc;'
                       : 'background:#f3f4f6;color:#374151;border:1px solid #e5e7eb;';
 
+                const daysText =
+                  calving.daysLeft === null
+                    ? ''
+                    : calving.daysLeft < 0
+                      ? ` · Vencido +${Math.abs(calving.daysLeft)}d`
+                      : calving.daysLeft === 0
+                        ? ' · Parto hoy'
+                        : ` · ~${calving.daysLeft}d`;
+
                 const reproText = isNearCalving
-                  ? `PRÓX. PARTO (${months} m)`
-                  : isPregnant && Number.isFinite(months)
-                    ? `prenada (${months} m)`
+                  ? `PRÓX. PARTO (${calving.currentMonths ?? row.pregnancy_months ?? '?'} m)${daysText}`
+                  : isPregnant
+                    ? `prenada (${calving.currentMonths ?? row.pregnancy_months ?? '?'} m)${daysText}`
                     : (row.reproductive_status || '—');
 
                 const rowBg = isNearCalving ? '#fff7ed' : isPending ? '#fffbeb' : '#ffffff';
@@ -1093,7 +1312,9 @@ function renderTable(currentModule, rows) {
                       <span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;${reproBadgeStyle}">
                         ${escapeHtml(reproText)}
                       </span>
-                      <div style="font-size:11px;color:#6b7280;margin-top:2px;">${escapeHtml(origin)}</div>
+                      <div style="font-size:11px;color:#6b7280;margin-top:2px;">
+                        ${escapeHtml(origin)}${calving.estimatedDate ? ` · Est. ${escapeHtml(calving.estimatedDate)}` : ''}
+                      </div>
                     </td>
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;color:#374151;white-space:nowrap;">
                       ${weight != null ? `${escapeHtml(weight)} kg` : '—'}
@@ -1655,7 +1876,8 @@ async function renderShell() {
   document.querySelectorAll('[data-set-profile-photo]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!can('herd.write')) return;
-      const animalId = state.selectedAnimalProfile?.animal?.id;
+      const beforeAnimal = state.selectedAnimalProfile?.animal || {};
+      const animalId = beforeAnimal.id;
       const photoUrl = btn.getAttribute('data-set-profile-photo');
       if (!animalId || !photoUrl) return;
 
@@ -1666,6 +1888,11 @@ async function renderShell() {
           action: 'update',
           payload: { id: animalId, current_photo_url: photoUrl }
         });
+        await persistAuditLogbookEntry(
+          animalId,
+          [`Foto perfil: "${beforeAnimal.current_photo_url || '—'}" → "${photoUrl}"`],
+          state.session?.user?.id || null
+        );
         await refreshPendingCount();
         state.lastSyncMessage = 'Cambio de foto de perfil en cola offline.';
         await renderShell();
@@ -1683,7 +1910,12 @@ async function renderShell() {
         return;
       }
 
-      state.lastSyncMessage = 'Foto de perfil actualizada.';
+      await persistAuditLogbookEntry(
+        animalId,
+        [`Foto perfil: "${beforeAnimal.current_photo_url || '—'}" → "${photoUrl}"`],
+        state.session?.user?.id || null
+      );
+      state.lastSyncMessage = 'Foto de perfil actualizada y registrada en bitácora.';
       await loadDashboardData('animals', { skipRender: true });
       await openAnimalProfile(animalId, 'photos');
     });
@@ -1710,7 +1942,8 @@ async function renderShell() {
       await renderShell();
       return;
     }
-    const animalId = state.selectedAnimalProfile?.animal?.id;
+    const beforeAnimal = state.selectedAnimalProfile?.animal || {};
+    const animalId = beforeAnimal.id;
     if (!animalId) return;
 
     const fd = new FormData(e.currentTarget);
@@ -1743,6 +1976,17 @@ async function renderShell() {
     delete patch.client_id;
     delete patch.id;
 
+    const diffChanges = buildAnimalDiffSummary(beforeAnimal, patch);
+    if (hasNewPhoto) {
+      diffChanges.push(`Foto galería: nueva (${photoFile.name})`);
+    }
+
+    if (patch.reproductive_status === 'prenada' && patch.pregnancy_months != null) {
+      recordPregnancyMeta(animalId, patch.pregnancy_months);
+    } else if (patch.reproductive_status && patch.reproductive_status !== 'prenada') {
+      clearPregnancyMeta(animalId);
+    }
+
     if (!navigator.onLine) {
       await enqueueOperation({
         module: 'herd',
@@ -1750,11 +1994,14 @@ async function renderShell() {
         action: 'update',
         payload: { id: animalId, ...patch }
       });
+      if (diffChanges.length) {
+        await persistAuditLogbookEntry(animalId, diffChanges, state.session?.user?.id || null);
+      }
       await refreshPendingCount();
       state.editingAnimal = false;
       state.lastSyncMessage = hasNewPhoto
-        ? 'Cambios en cola offline. Sube la foto nueva al reconectar.'
-        : 'Cambios guardados en cola offline.';
+        ? 'Cambios y bitácora en cola offline. Sube la foto nueva al reconectar.'
+        : 'Cambios y bitácora guardados en cola offline.';
       await renderShell();
       return;
     }
@@ -1783,10 +2030,16 @@ async function renderShell() {
         }
       }
 
+      if (diffChanges.length) {
+        await persistAuditLogbookEntry(animalId, diffChanges, state.session?.user?.id || null);
+      }
+
       state.editingAnimal = false;
-      state.lastSyncMessage = `Animal actualizado.${photoWarning}`;
+      state.lastSyncMessage = diffChanges.length
+        ? `Animal actualizado y guardado en bitácora.${photoWarning}`
+        : `Animal actualizado.${photoWarning}`;
       await loadDashboardData('animals', { skipRender: true });
-      await openAnimalProfile(animalId, state.selectedAnimalTab);
+      await openAnimalProfile(animalId, 'logbook');
     } catch (err) {
       state.lastSyncMessage = `Error al actualizar: ${err?.message || err}`;
       await renderShell();
@@ -1900,7 +2153,8 @@ async function renderShell() {
   document.querySelectorAll('[data-animal-status]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!can('herd.write')) return;
-      const animalId = state.selectedAnimalProfile?.animal?.id;
+      const beforeAnimal = state.selectedAnimalProfile?.animal || {};
+      const animalId = beforeAnimal.id;
       const nextStatus = btn.getAttribute('data-animal-status');
       if (!animalId || !nextStatus) return;
 
@@ -1909,6 +2163,13 @@ async function renderShell() {
         status: nextStatus,
         isOnline: navigator.onLine
       });
+      if (beforeAnimal.status !== nextStatus) {
+        await persistAuditLogbookEntry(
+          animalId,
+          [`Estado: "${beforeAnimal.status || 'activo'}" → "${nextStatus}"`],
+          state.session?.user?.id || null
+        );
+      }
       await refreshPendingCount();
       await loadDashboardData('animals', { skipRender: true });
       await openAnimalProfile(animalId, state.selectedAnimalTab);
@@ -1959,6 +2220,9 @@ async function renderShell() {
         action: 'insert',
         payload
       });
+      if (currentModule.table === 'animals' && payload.reproductive_status === 'prenada' && payload.pregnancy_months != null) {
+        recordPregnancyMeta(payload.client_id, payload.pregnancy_months);
+      }
       await refreshPendingCount();
       resetModuleFormDefaults(formEl);
       await renderShell();
@@ -1974,8 +2238,18 @@ async function renderShell() {
 
     try {
       const createdRecord = await insertOrUpsert(currentModule.table, payload);
-      let photoWarning = '';
+      if (currentModule.table === 'animals' && createdRecord?.id) {
+        if (payload.reproductive_status === 'prenada' && payload.pregnancy_months != null) {
+          recordPregnancyMeta(createdRecord.id, payload.pregnancy_months);
+        }
+        appendAuditEntry(createdRecord.id, {
+          title: 'Registro inicial del animal',
+          details: `Arete ${createdRecord.code || payload.code || ''} · Categoría ${createdRecord.category || payload.category || '—'}`,
+          eventAt: createdRecord.created_at || new Date().toISOString()
+        });
+      }
 
+      let photoWarning = '';
       if (currentModule.table === 'animals' && photoFile && createdRecord?.id) {
         try {
           await uploadAnimalPhoto(supabase, {
@@ -1999,6 +2273,9 @@ async function renderShell() {
         action: 'insert',
         payload
       });
+      if (currentModule.table === 'animals' && payload.reproductive_status === 'prenada' && payload.pregnancy_months != null) {
+        recordPregnancyMeta(payload.client_id, payload.pregnancy_months);
+      }
       await refreshPendingCount();
       resetModuleFormDefaults(formEl);
       const photoNote =
