@@ -14,7 +14,8 @@ import { createAdminController } from './modules/admin.js';
 import {
   getAnimalProfile,
   recordWeaning,
-  setAnimalStatus
+  setAnimalStatus,
+  uploadAnimalPhoto
 } from './modules/herd/herdService.js';
 import { renderAnimalDrawer } from './modules/herd/herdView.js';
 
@@ -84,7 +85,8 @@ const MODULES = [
       { name: 'birth_weight_kg', label: 'Peso nac. / inicial (kg)', type: 'number', required: false, placeholder: '35' },
       { name: 'acquisition_price_usd', label: 'Precio compra USD (si aplica)', type: 'number', required: false, placeholder: '0' },
       { name: 'dam_id', label: 'Madre (Arete / Genealogía)', type: 'search-animals', required: false, placeholder: 'Escribe arete o nombre...' },
-      { name: 'sire_id', label: 'Padre (Arete / Genealogía)', type: 'search-animals', required: false, placeholder: 'Escribe arete o nombre...' }
+      { name: 'sire_id', label: 'Padre (Arete / Genealogía)', type: 'search-animals', required: false, placeholder: 'Escribe arete o nombre...' },
+      { name: 'photo_file', label: 'Foto del animal (opcional)', type: 'file', required: false, accept: 'image/*' }
     ]
   },
   {
@@ -406,6 +408,7 @@ function normalizePayloadForTable(table, payload, userId) {
   const clean = { ...(payload || {}) };
   delete clean.tag_code;
   delete clean.forage;
+  delete clean.photo_file;
 
   if (table === 'finance_transactions') {
     delete clean.created_by;
@@ -663,15 +666,22 @@ async function loadDashboardData(activeTable, { skipRender = false } = {}) {
 
 async function insertOrUpsert(table, payload) {
   if (table === 'milk_records') {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from(table)
-      .upsert(payload, { onConflict: 'animal_id,milk_date,shift' });
+      .upsert(payload, { onConflict: 'animal_id,milk_date,shift' })
+      .select()
+      .maybeSingle();
     if (error) throw new Error(error.message);
-    return;
+    return data;
   }
 
-  const { error } = await supabase.from(table).insert(payload);
+  const { data, error } = await supabase
+    .from(table)
+    .insert(payload)
+    .select()
+    .maybeSingle();
   if (error) throw new Error(error.message);
+  return data;
 }
 
 async function executeOperation(op) {
@@ -910,8 +920,17 @@ function renderTable(currentModule, rows) {
                       };color:${isPending ? '#92400e' : '#166534'};">${escapeHtml(row._sync_status)}</span>
                     </td>
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;">
-                      <div style="font-weight:700;color:#111827;">${escapeHtml(row.code || '—')}</div>
-                      ${row.name ? `<div style="font-size:11px;color:#6b7280;">${escapeHtml(row.name)}</div>` : ''}
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        ${
+                          row.current_photo_url
+                            ? `<img src="${escapeHtml(row.current_photo_url)}" alt="${escapeHtml(row.code || 'Animal')}" style="width:34px;height:34px;object-fit:cover;border-radius:6px;border:1px solid #d1d5db;flex-shrink:0;" />`
+                            : ''
+                        }
+                        <div>
+                          <div style="font-weight:700;color:#111827;">${escapeHtml(row.code || '—')}</div>
+                          ${row.name ? `<div style="font-size:11px;color:#6b7280;">${escapeHtml(row.name)}</div>` : ''}
+                        </div>
+                      </div>
                     </td>
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;color:#374151;">
                       <div><strong>${escapeHtml(row.sex || '—')}</strong> · ${escapeHtml(row.category || '—')}</div>
@@ -996,6 +1015,17 @@ function renderTable(currentModule, rows) {
 }
 
 function renderFieldInput(field) {
+  if (field.type === 'file') {
+    return `
+      <input
+        name="${field.name}"
+        type="file"
+        accept="${escapeHtml(field.accept || 'image/*')}"
+        style="padding:8px;border:1px solid #9ca3af;border-radius:8px;background:#ffffff;font-size:12px;"
+      />
+    `;
+  }
+
   if (field.type === 'select-categories') {
     const cats = state.categories.length ? state.categories : DEFAULT_CATEGORIES;
     return `
@@ -1481,12 +1511,16 @@ async function renderShell() {
     const rawPayload = {};
 
     for (const [key, value] of formData.entries()) {
+      if (value instanceof File) continue;
       const trimmed = String(value).trim();
       if (trimmed === '') continue;
       const isNumber = formEl.querySelector(`[name="${key}"]`)?.getAttribute('type') === 'number';
       const numeric = Number(trimmed);
       rawPayload[key] = isNumber && !Number.isNaN(numeric) ? numeric : trimmed;
     }
+
+    const photoInput = formEl.querySelector('input[type="file"][name="photo_file"]');
+    const photoFile = photoInput?.files?.[0] || null;
 
     const payload = normalizePayloadForTable(
       currentModule.table,
@@ -1507,16 +1541,34 @@ async function renderShell() {
       resetModuleFormDefaults(formEl);
       await renderShell();
       if (feedbackEl) {
-        feedbackEl.innerHTML =
-          '<p style="margin:0;color:#92400e;font-weight:600;">Guardado en cola offline (IndexedDB). Aparece como Pendiente sync.</p>';
+        const photoNote =
+          currentModule.table === 'animals' && photoFile
+            ? ' La foto no se guarda en cola offline; súbela al reconectar.'
+            : '';
+        feedbackEl.innerHTML = `<p style="margin:0;color:#92400e;font-weight:600;">Guardado en cola offline (IndexedDB). Aparece como Pendiente sync.${photoNote}</p>`;
       }
       return;
     }
 
     try {
-      await insertOrUpsert(currentModule.table, payload);
+      const createdRecord = await insertOrUpsert(currentModule.table, payload);
+      let photoWarning = '';
+
+      if (currentModule.table === 'animals' && photoFile && createdRecord?.id) {
+        try {
+          await uploadAnimalPhoto(supabase, {
+            animalId: createdRecord.id,
+            file: photoFile,
+            note: 'Foto inicial al registrar',
+            actorId: state.session?.user?.id || null
+          });
+        } catch (photoErr) {
+          photoWarning = ` (foto no subida: ${photoErr?.message || photoErr})`;
+        }
+      }
+
       resetModuleFormDefaults(formEl);
-      state.lastSyncMessage = 'Registro guardado en Supabase.';
+      state.lastSyncMessage = `Registro guardado en Supabase.${photoWarning}`;
       await loadDashboardData(currentModule.table);
     } catch (err) {
       await enqueueOperation({
@@ -1527,7 +1579,11 @@ async function renderShell() {
       });
       await refreshPendingCount();
       resetModuleFormDefaults(formEl);
-      state.lastSyncMessage = `Sin respuesta remota (${err?.message || err}). Guardado en cola offline.`;
+      const photoNote =
+        currentModule.table === 'animals' && photoFile
+          ? ' La foto no se guardó en cola offline; súbela al reconectar.'
+          : '';
+      state.lastSyncMessage = `Sin respuesta remota (${err?.message || err}). Guardado en cola offline.${photoNote}`;
       await renderShell();
     }
   });
