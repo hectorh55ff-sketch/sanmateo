@@ -5,6 +5,14 @@ import {
   syncOfflineQueue
 } from './core/offlineQueue.js';
 
+const HEALTH_EVENT_TYPES = [
+  { value: 'visita_vet', label: 'Visita veterinaria' },
+  { value: 'palpacion', label: 'Palpación' },
+  { value: 'vacuna', label: 'Vacunación' },
+  { value: 'tratamiento', label: 'Tratamiento' },
+  { value: 'servicio', label: 'Servicio / Reproducción' }
+];
+
 const MODULES = [
   {
     id: 'herd',
@@ -96,8 +104,23 @@ const MODULES = [
     table: 'health_events',
     searchKeys: ['event_type', 'scope', 'notes'],
     fields: [
-      { name: 'event_type', label: 'Evento', type: 'text', required: true, placeholder: 'Vacunación / Servicio' },
-      { name: 'scope', label: 'Ámbito', type: 'text', required: true, placeholder: 'animal / lote / general' },
+      {
+        name: 'event_type',
+        label: 'Evento',
+        type: 'select',
+        required: true,
+        options: HEALTH_EVENT_TYPES
+      },
+      {
+        name: 'scope',
+        label: 'Ámbito',
+        type: 'select',
+        required: true,
+        options: [
+          { value: 'animal', label: 'Animal' },
+          { value: 'lot', label: 'Lote' }
+        ]
+      },
       { name: 'notes', label: 'Observaciones', type: 'text', required: false, placeholder: 'Ej. SM-001 · Detalle opcional' }
     ]
   }
@@ -154,6 +177,17 @@ function normalizeSex(value) {
   return 'F';
 }
 
+function normalizeHealthEventType(value) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  const allowed = new Set(HEALTH_EVENT_TYPES.map((o) => o.value));
+  if (allowed.has(raw)) return raw;
+  if (raw.includes('vacun')) return 'vacuna';
+  if (raw.includes('palp')) return 'palpacion';
+  if (raw.includes('vet')) return 'visita_vet';
+  if (raw.includes('serv') || raw.includes('reprod')) return 'servicio';
+  return 'tratamiento';
+}
+
 function normalizePayloadForTable(table, payload, userId) {
   const clean = { ...(payload || {}) };
   delete clean.tag_code;
@@ -203,9 +237,13 @@ function normalizePayloadForTable(table, payload, userId) {
   }
 
   if (table === 'health_events') {
+    const scopeMap = { lote: 'lot', general: 'lot', herd: 'lot', animal: 'animal', lot: 'lot' };
+    const rawScope = String(clean.scope || 'lot').trim().toLowerCase();
+    const normalizedScope = scopeMap[rawScope] || 'lot';
     return {
       ...clean,
-      scope: clean.scope || 'general',
+      event_type: normalizeHealthEventType(clean.event_type),
+      scope: normalizedScope,
       created_by: clean.created_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
     };
