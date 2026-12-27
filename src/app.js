@@ -31,10 +31,20 @@ const MODULES = [
     id: 'herd',
     label: 'Rebaño',
     table: 'animals',
-    searchKeys: ['code', 'name', 'category', 'sex', 'status', 'reproductive_status'],
+    searchKeys: ['code', 'name', 'category', 'breed', 'sex', 'status', 'reproductive_status', 'origin_type'],
     fields: [
-      { name: 'code', label: 'Código / Chapa', type: 'text', required: true, placeholder: 'SM-001' },
-      { name: 'name', label: 'Nombre', type: 'text', required: false, placeholder: 'Lucero' },
+      { name: 'code', label: 'Arete / ID *', type: 'text', required: true, placeholder: 'SM-015' },
+      { name: 'name', label: 'Nombre *', type: 'text', required: false, placeholder: 'Lucera' },
+      {
+        name: 'origin_type',
+        label: 'Origen en finca',
+        type: 'select',
+        required: true,
+        options: [
+          { value: 'born_on_farm', label: 'Nacimiento en finca' },
+          { value: 'purchased', label: 'Compra' }
+        ]
+      },
       {
         name: 'sex',
         label: 'Sexo',
@@ -45,8 +55,26 @@ const MODULES = [
           { value: 'M', label: 'Macho (M)' }
         ]
       },
-      { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Vaca / Novilla / Maute' },
-      { name: 'birth_date', label: 'Fecha nacimiento', type: 'date', required: false }
+      { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Vaca en ordeño / Cría' },
+      { name: 'breed', label: 'Raza', type: 'text', required: false, placeholder: 'Girolando' },
+      {
+        name: 'reproductive_status',
+        label: 'Estado Reprod.',
+        type: 'select',
+        required: false,
+        options: [
+          { value: 'vacia', label: 'Vacía' },
+          { value: 'prenada', label: 'Preñada' },
+          { value: 'lactando', label: 'Lactando' },
+          { value: 'seca', label: 'Seca' },
+          { value: 'no_aplica', label: 'No aplica' }
+        ]
+      },
+      { name: 'birth_date', label: 'Fecha nacimiento', type: 'date', required: false },
+      { name: 'birth_weight_kg', label: 'Peso nac. / inicial (kg)', type: 'number', required: false, placeholder: '35' },
+      { name: 'acquisition_price_usd', label: 'Precio compra USD (si aplica)', type: 'number', required: false, placeholder: '0' },
+      { name: 'dam_id', label: 'Madre (Genealogía)', type: 'select-animals', required: false },
+      { name: 'sire_id', label: 'Padre (Genealogía)', type: 'select-animals', required: false }
     ]
   },
   {
@@ -274,13 +302,35 @@ function normalizePayloadForTable(table, payload, userId) {
   }
 
   if (table === 'animals') {
+    const birthWeight =
+      clean.birth_weight_kg !== undefined && clean.birth_weight_kg !== ''
+        ? Number(clean.birth_weight_kg)
+        : null;
+    const originType = clean.origin_type === 'purchased' ? 'purchased' : 'born_on_farm';
+    const priceUsd =
+      clean.acquisition_price_usd !== undefined && clean.acquisition_price_usd !== ''
+        ? Number(clean.acquisition_price_usd)
+        : null;
+
     return {
       ...clean,
       code: clean.code ? String(clean.code).trim().toUpperCase() : clean.code,
+      name: clean.name || null,
+      breed: clean.breed || null,
       sex: normalizeSex(clean.sex),
       status: clean.status || 'activo',
       reproductive_status: clean.reproductive_status || 'vacia',
       birth_date: clean.birth_date || null,
+      birth_weight_kg: Number.isFinite(birthWeight) ? birthWeight : null,
+      last_weight_kg:
+        clean.last_weight_kg ?? (Number.isFinite(birthWeight) ? birthWeight : null),
+      last_weight_at:
+        clean.last_weight_at ?? (Number.isFinite(birthWeight) ? new Date().toISOString() : null),
+      origin_type: originType,
+      acquisition_price_usd:
+        originType === 'purchased' && Number.isFinite(priceUsd) ? priceUsd : null,
+      dam_id: clean.dam_id || null,
+      sire_id: clean.sire_id || null,
       client_id: clean.client_id || crypto.randomUUID(),
       created_by: clean.created_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
@@ -433,7 +483,7 @@ async function loadDashboardData(activeTable, { skipRender = false } = {}) {
         state.kpis.animalsCount = animalsRes.value.length;
         state.animalsOptions = animalsRes.value.map((a) => ({
           id: a.id,
-          label: `${a.code || a.id}${a.category ? ` (${a.category})` : ''}`
+          label: `${a.code || a.id}${a.name ? ` · ${a.name}` : ''}${a.category ? ` (${a.category})` : ''}`
         }));
       } else {
         state.tableErrors.animals = animalsRes.reason?.message || 'Error en animals';
@@ -1039,6 +1089,23 @@ async function renderShell() {
     });
   });
 
+  document.querySelectorAll('[data-select-calf-wean]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const form = document.getElementById('weaning-form');
+      if (!form) return;
+      const targetInput = form.querySelector('[name="target_animal_id"]');
+      const daysInput = form.querySelector('[name="weaning_age_days"]');
+      const weightInput = form.querySelector('[name="weaning_weight_kg"]');
+
+      if (targetInput) targetInput.value = btn.getAttribute('data-select-calf-wean') || '';
+      const days = btn.getAttribute('data-calf-days');
+      const weight = btn.getAttribute('data-calf-weight');
+      if (daysInput && days !== null && days !== '') daysInput.value = days;
+      if (weightInput && weight !== null && weight !== '') weightInput.value = weight;
+      form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  });
+
   document.getElementById('weaning-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!can('herd.write')) {
@@ -1050,9 +1117,11 @@ async function renderShell() {
     if (!animalId) return;
 
     const fd = new FormData(e.currentTarget);
+    const targetAnimalId = String(fd.get('target_animal_id') || animalId);
+
     try {
       await recordWeaning(supabase, {
-        animalId,
+        animalId: targetAnimalId,
         weaningDate: String(fd.get('weaning_date') || todayIsoDate()),
         weaningAgeDays: fd.get('weaning_age_days') || null,
         weaningWeightKg: fd.get('weaning_weight_kg') || null,
@@ -1083,7 +1152,6 @@ async function renderShell() {
       await setAnimalStatus(supabase, {
         animalId,
         status: nextStatus,
-        actorId: state.session?.user?.id || null,
         isOnline: navigator.onLine
       });
       await refreshPendingCount();
