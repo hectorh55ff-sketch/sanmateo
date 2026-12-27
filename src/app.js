@@ -1652,15 +1652,22 @@ async function renderShell() {
 
     const fd = new FormData(e.currentTarget);
     const targetAnimalId = String(fd.get('target_animal_id') || animalId);
+    const ageRaw = String(fd.get('weaning_age_days') ?? '').trim();
+    const weightRaw = String(fd.get('weaning_weight_kg') ?? '').trim();
+    const priceRaw = String(fd.get('price_usd') ?? '').trim();
+    const destinationLot = String(fd.get('destination_lot') ?? '').trim() || null;
+    const notes = String(fd.get('notes') ?? '').trim() || null;
 
     try {
       await recordWeaning(supabase, {
         animalId: targetAnimalId,
         weaningDate: String(fd.get('weaning_date') || todayIsoDate()),
-        weaningAgeDays: fd.get('weaning_age_days') || null,
-        weaningWeightKg: fd.get('weaning_weight_kg') || null,
-        priceUsd: fd.get('price_usd') || null,
+        weaningAgeDays: ageRaw === '' ? null : Number(ageRaw),
+        weaningWeightKg: weightRaw === '' ? null : Number(weightRaw),
+        priceUsd: priceRaw === '' ? null : Number(priceRaw),
         priceType: String(fd.get('price_type') || 'estimated_market'),
+        destinationLot,
+        notes,
         actorId: state.session?.user?.id || null,
         channel: 'web',
         isOnline: navigator.onLine
@@ -1673,6 +1680,7 @@ async function renderShell() {
     } catch (err) {
       state.lastSyncMessage = `Error al guardar destete: ${err?.message || err}`;
       await renderShell();
+      document.getElementById('module-feedback')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   });
 
