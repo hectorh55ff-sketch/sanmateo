@@ -162,9 +162,10 @@ export async function recordWeaning(
       ? Number(priceVes)
       : null;
 
-  const combinedNotes = [destinationLot ? `Destino: ${destinationLot}` : null, notes || null]
-    .filter(Boolean)
-    .join(' · ') || null;
+  const combinedNotes =
+    [destinationLot ? `Destino: ${destinationLot}` : null, notes || null]
+      .filter(Boolean)
+      .join(' · ') || null;
 
   const row = {
     client_id: crypto.randomUUID(),
@@ -322,9 +323,14 @@ export async function getAnimalProfile(supabase, animalId) {
       });
     }
   });
-  const weanings = Array.from(weaningsById.values()).sort(
-    (a, b) => new Date(b.weaning_date || b.created_at || 0) - new Date(a.weaning_date || a.created_at || 0)
-  );
+
+  // Solo animales con crías vinculadas muestran historial de destetes de camada
+  const weanings =
+    rawOffspring.length > 0
+      ? Array.from(weaningsById.values()).sort(
+          (a, b) => new Date(b.weaning_date || b.created_at || 0) - new Date(a.weaning_date || a.created_at || 0)
+        )
+      : [];
 
   const offspring = rawOffspring
     .map((c) => {
@@ -346,11 +352,25 @@ export async function getAnimalProfile(supabase, animalId) {
       return tb - ta;
     });
 
+  const weaningStats =
+    rawOffspring.length > 0
+      ? computeWeaningStats(animal, weighings, weanings)
+      : {
+          count: 0,
+          avgAgeDays: null,
+          avgWeightKg: null,
+          avgAdgKgDay: null,
+          avgPriceUsd: null,
+          totalPriceUsd: 0,
+          latest: ownWeanings[0] || null
+        };
+
   return {
     animal,
     weighings,
+    ownWeanings,
     weanings,
-    weaningStats: computeWeaningStats(animal, weighings, weanings),
+    weaningStats,
     offspring,
     healthApplications,
     financeTx,
@@ -447,3 +467,4 @@ export async function uploadAnimalPhoto(
 
   return photoRow;
 }
+```[cite: 15]
