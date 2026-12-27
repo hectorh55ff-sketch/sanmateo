@@ -30,6 +30,16 @@ export function renderAnimalDrawer(
   const latestWeaning = weaningStats.latest;
   const unweanedCalves = offspring.filter((c) => !c.weaned_at && c.status !== 'destetado');
 
+  const photoUrlsSet = new Set(
+    (Array.isArray(photos) ? photos : [])
+      .map((p) => p?.photo_url || p?.url || p?.public_url || '')
+      .filter(Boolean)
+  );
+  if (animal.current_photo_url) {
+    photoUrlsSet.add(animal.current_photo_url);
+  }
+  const photoCount = photoUrlsSet.size;
+
   const findAnimalCode = (id) => {
     if (!id) return '';
     const match = animalsOptions.find((o) => String(o.id) === String(id));
@@ -111,7 +121,7 @@ export function renderAnimalDrawer(
           ['health', `Sanidad / Vacunas (${healthApplications.length})`],
           ['weights', `Pesajes (${weighings.length})`],
           ['weaning', `Crías y Destete (${offspring.length + weanings.length})`],
-          ['photos', `Fotos (${photos.length + (animal.current_photo_url ? 1 : 0)})`]
+          ['photos', `Fotos (${photoCount})`]
         ]
           .map(
             ([key, label]) => `
@@ -207,7 +217,7 @@ function renderEditAnimalForm(animal, categories, damCode, sireCode) {
           <input name="sire_id" type="text" list="animals-datalist" autocomplete="off" value="${esc(sireCode)}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
         </label>
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
-          Agregar / cambiar foto
+          Agregar foto a galería
           <input name="photo_file" type="file" accept="image/*" style="padding:6px;border:1px solid #94a3b8;border-radius:6px;background:#fff;font-size:11px;" />
         </label>
       </div>
@@ -224,38 +234,65 @@ function renderTabBody(tab, data, canWrite) {
   const { animal, weanings, weighings, offspring, unweanedCalves, healthApplications, logbook, photos } = data;
 
   if (tab === 'photos') {
-    const gallery = [
-      ...(animal.current_photo_url
-        ? [{ url: animal.current_photo_url, note: 'Foto principal actual' }]
-        : []),
-      ...photos.map((p) => ({
-        url: p.photo_url || p.url || '',
-        note: p.note || p.created_at || ''
-      }))
-    ].filter((item) => item.url);
+    const rawPhotos = Array.isArray(photos) ? photos : [];
+    const gallery = [];
+    const seenUrls = new Set();
+
+    for (const p of rawPhotos) {
+      const url = p?.photo_url || p?.url || p?.public_url || '';
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      gallery.push({
+        id: p.id || '',
+        url,
+        note: p.note || (p.created_at ? new Date(p.created_at).toLocaleDateString('es-VE') : '')
+      });
+    }
+
+    if (animal.current_photo_url && !seenUrls.has(animal.current_photo_url)) {
+      gallery.unshift({
+        id: 'current',
+        url: animal.current_photo_url,
+        note: 'Foto principal actual'
+      });
+    }
 
     if (!gallery.length) {
       return '<p style="color:#64748b;">Sin fotos registradas para este animal.</p>';
     }
 
     return `
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;">
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:10px;">
         ${gallery
-          .map(
-            (item) => `
-            <figure style="margin:0;background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:8px;">
-              <img
-                src="${esc(item.url)}"
-                alt="${esc(animal.code || 'Foto')}"
-                data-lightbox-url="${esc(item.url)}"
-                data-lightbox-caption="${esc(`${animal.code || ''}${item.note ? ` · ${item.note}` : ''}`)}"
-                title="Clic para ver en grande"
-                style="width:100%;height:130px;object-fit:cover;border-radius:6px;cursor:zoom-in;"
-              />
-              ${item.note ? `<figcaption style="margin-top:6px;font-size:11px;color:#475569;">${esc(item.note)}</figcaption>` : ''}
-            </figure>
-          `
-          )
+          .map((item) => {
+            const isProfile = animal.current_photo_url === item.url;
+            return `
+              <figure style="margin:0;background:#fff;border:1px solid ${isProfile ? '#166534' : '#e2e8f0'};border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;">
+                <img
+                  src="${esc(item.url)}"
+                  alt="${esc(animal.code || 'Foto')}"
+                  data-lightbox-url="${esc(item.url)}"
+                  data-lightbox-caption="${esc(`${animal.code || ''}${item.note ? ` · ${item.note}` : ''}`)}"
+                  title="Clic para ver en grande"
+                  style="width:100%;height:130px;object-fit:cover;border-radius:6px;cursor:zoom-in;"
+                />
+                ${item.note ? `<figcaption style="font-size:11px;color:#475569;">${esc(item.note)}</figcaption>` : ''}
+                ${
+                  canWrite
+                    ? isProfile
+                      ? `<span style="font-size:11px;font-weight:700;color:#166534;">✓ Foto de perfil</span>`
+                      : `<button
+                          type="button"
+                          data-set-profile-photo="${esc(item.url)}"
+                          style="padding:5px 8px;border:1px solid #166534;border-radius:6px;background:#fff;color:#166534;font-size:11px;font-weight:700;cursor:pointer;"
+                        >
+                          Usar como perfil
+                        </button>`
+                    : ''
+                }
+              </figure>
+            `;
+          })
           .join('')}
       </div>
     `;
