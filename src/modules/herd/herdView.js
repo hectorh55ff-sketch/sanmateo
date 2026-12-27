@@ -29,11 +29,12 @@ export function renderAnimalDrawer(
     photos = []
   } = profile || {};
 
-  const calfOwnWeanings = Array.isArray(ownWeanings) && ownWeanings.length
-    ? ownWeanings
-    : offspring.length === 0
-      ? weanings
-      : [];
+  const calfOwnWeanings =
+    Array.isArray(ownWeanings) && ownWeanings.length
+      ? ownWeanings
+      : offspring.length === 0
+        ? weanings
+        : [];
 
   const isWeanedOffspringView = offspring.length === 0 && calfOwnWeanings.length > 0;
   const latestWeaning = weaningStats.latest;
@@ -57,9 +58,12 @@ export function renderAnimalDrawer(
     return match?.code || match?.label || '';
   };
 
-  const weaningTabCount = isWeanedOffspringView
-    ? 0
-    : offspring.length + weanings.length;
+  const weaningTabCount = isWeanedOffspringView ? 0 : offspring.length + weanings.length;
+
+  const reproSummary =
+    animal.reproductive_status === 'prenada' && animal.pregnancy_months != null
+      ? `prenada (${animal.pregnancy_months} m)`
+      : (animal.reproductive_status || '—');
 
   const kpiCardsHtml = isWeanedOffspringView
     ? `
@@ -122,7 +126,7 @@ export function renderAnimalDrawer(
           <div>
             <h3 style="margin:0;color:#14532d;">Ficha ${esc(animal.code)} ${animal.name ? `· ${esc(animal.name)}` : ''}</h3>
             <small style="color:#475569;">
-              ${esc(animal.category || '—')} · ${esc(animal.breed || 'Sin raza')} · ${esc(animal.sex || '—')} · Estado: ${esc(animal.status || 'activo')} · Reprod: ${esc(animal.reproductive_status || '—')}
+              ${esc(animal.category || '—')} · ${esc(animal.breed || 'Sin raza')} · ${esc(animal.sex || '—')} · Estado: ${esc(animal.status || 'activo')} · Reprod: ${esc(reproSummary)}
             </small>
           </div>
         </div>
@@ -203,9 +207,10 @@ export function renderAnimalDrawer(
 }
 
 function renderEditAnimalForm(animal, categories, damCode, sireCode) {
-  const catList = Array.isArray(categories) && categories.length
-    ? categories
-    : ['Vaca en ordeño', 'Novilla', 'Maute', 'Cría / Becerro', 'Toro'];
+  const catList =
+    Array.isArray(categories) && categories.length
+      ? categories
+      : ['Vaca en ordeño', 'Novilla', 'Maute', 'Cría / Becerro', 'Toro'];
   const currentCat = animal.category || '';
   const hasCurrentCat = catList.some((c) => c === currentCat);
 
@@ -255,6 +260,19 @@ function renderEditAnimalForm(animal, categories, damCode, sireCode) {
               .map((st) => `<option value="${st}" ${animal.reproductive_status === st ? 'selected' : ''}>${st}</option>`)
               .join('')}
           </select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Meses aprox. preñez
+          <input
+            name="pregnancy_months"
+            type="number"
+            min="0"
+            max="10"
+            step="0.5"
+            value="${esc(animal.pregnancy_months ?? '')}"
+            placeholder="Ej. 4.5"
+            style="padding:8px;border:1px solid #94a3b8;border-radius:6px;"
+          />
         </label>
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
           Fecha nacimiento
@@ -577,8 +595,7 @@ function renderTabBody(tab, data, canWrite) {
             <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;font-weight:600;color:#334155;">
               Animal a destetar
               <select name="target_animal_id" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;background:#fff;">
-                ${calfOptions
-                  .map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`)}
+                ${calfOptions.map((o) => `<option value="${esc(o.id)}">${esc(o.label)}</option>`).join('')}
               </select>
             </label>
             <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;font-weight:600;color:#334155;">
