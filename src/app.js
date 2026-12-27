@@ -30,10 +30,20 @@ const MODULES = [
     id: 'milk',
     label: 'Ordeño',
     table: 'milk_records',
-    searchKeys: ['notes', 'recorded_by'],
+    searchKeys: ['shift', 'notes', 'recorded_by'],
     fields: [
       { name: 'liters', label: 'Litros', type: 'number', required: true, placeholder: '12.5' },
-      { name: 'notes', label: 'Lote / Jornada / Notas', type: 'text', required: false, placeholder: 'Lote diurno · AM' }
+      {
+        name: 'shift',
+        label: 'Jornada',
+        type: 'select',
+        required: true,
+        options: [
+          { value: 'AM', label: 'AM' },
+          { value: 'PM', label: 'PM' }
+        ]
+      },
+      { name: 'notes', label: 'Lote / Notas', type: 'text', required: false, placeholder: 'Lote diurno' }
     ]
   },
   {
@@ -65,7 +75,17 @@ const MODULES = [
     fields: [
       { name: 'name', label: 'Potrero', type: 'text', required: true, placeholder: 'Potrero 01' },
       { name: 'forage_type', label: 'Pasto / Forraje', type: 'text', required: false, placeholder: 'Massai / Cuba 22' },
-      { name: 'status', label: 'Estado', type: 'text', required: true, placeholder: 'descanso' }
+      {
+        name: 'status',
+        label: 'Estado',
+        type: 'select',
+        required: true,
+        options: [
+          { value: 'descanso', label: 'Descanso' },
+          { value: 'ocupado', label: 'Ocupado' },
+          { value: 'mantenimiento', label: 'Mantenimiento' }
+        ]
+      }
     ]
   },
   {
@@ -130,7 +150,6 @@ function normalizeSex(value) {
 function normalizePayloadForTable(table, payload, userId) {
   const clean = { ...(payload || {}) };
   delete clean.tag_code;
-  delete clean.shift;
   delete clean.forage;
 
   if (table === 'finance_transactions') {
@@ -145,8 +164,10 @@ function normalizePayloadForTable(table, payload, userId) {
 
   if (table === 'milk_records') {
     delete clean.created_by;
+    const shiftVal = String(clean.shift || 'AM').trim().toUpperCase();
     return {
       ...clean,
+      shift: shiftVal === 'PM' ? 'PM' : 'AM',
       recorded_by: clean.recorded_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
     };
@@ -162,9 +183,11 @@ function normalizePayloadForTable(table, payload, userId) {
   }
 
   if (table === 'paddocks') {
+    const allowedStatus = new Set(['ocupado', 'descanso', 'mantenimiento']);
+    const statusVal = String(clean.status || 'descanso').trim().toLowerCase();
     return {
       ...clean,
-      status: clean.status || 'descanso',
+      status: allowedStatus.has(statusVal) ? statusVal : 'descanso',
       created_by: clean.created_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
     };
