@@ -130,6 +130,10 @@ const pendingBadgeEl = document.getElementById('pending-count');
 const statusBadgeEl = document.getElementById('net-status');
 const syncBtnEl = document.getElementById('sync-now-btn');
 
+function todayIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -160,7 +164,7 @@ function normalizePayloadForTable(table, payload, userId) {
     return {
       ...clean,
       recorded_by: clean.recorded_by ?? userId ?? null,
-      tx_date: clean.tx_date || new Date().toISOString().slice(0, 10),
+      tx_date: clean.tx_date || todayIsoDate(),
       created_at: clean.created_at || new Date().toISOString()
     };
   }
@@ -170,7 +174,7 @@ function normalizePayloadForTable(table, payload, userId) {
     const shiftVal = String(clean.shift || 'AM').trim().toUpperCase();
     return {
       ...clean,
-      milk_date: clean.milk_date || new Date().toISOString().slice(0, 10),
+      milk_date: clean.milk_date || todayIsoDate(),
       shift: shiftVal === 'PM' ? 'PM' : 'AM',
       recorded_by: clean.recorded_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
@@ -362,7 +366,7 @@ async function executeOperation(op) {
   );
 
   if (table === 'milk_records' && !normalizedPayload.animal_id) {
-    throw new Error('Falta animal_id en registro de ordeño.');
+    throw new Error('Falta animal_id en registro de ordeño (limpia registros viejos de IndexedDB).');
   }
 
   if (action === 'upsert') {
@@ -629,8 +633,7 @@ function renderFieldInput(field) {
     `;
   }
 
-  const defaultValue =
-    field.type === 'date' ? new Date().toISOString().slice(0, 10) : '';
+  const defaultValue = field.type === 'date' ? todayIsoDate() : '';
 
   return `
     <input
@@ -643,6 +646,14 @@ function renderFieldInput(field) {
       style="padding:10px;border:1px solid #9ca3af;border-radius:8px;"
     />
   `;
+}
+
+function resetModuleFormDefaults(formEl) {
+  formEl.reset();
+  const dateInput = formEl.querySelector('input[type="date"]');
+  if (dateInput) {
+    dateInput.value = todayIsoDate();
+  }
 }
 
 function renderShell() {
@@ -812,7 +823,7 @@ function renderShell() {
         payload
       });
       await refreshPendingCount();
-      formEl.reset();
+      resetModuleFormDefaults(formEl);
       renderShell();
       if (feedbackEl) {
         feedbackEl.innerHTML =
@@ -823,7 +834,7 @@ function renderShell() {
 
     try {
       await insertOrUpsert(currentModule.table, payload);
-      formEl.reset();
+      resetModuleFormDefaults(formEl);
       state.lastSyncMessage = 'Registro guardado en Supabase.';
       await loadDashboardData(currentModule.table);
     } catch (err) {
@@ -834,7 +845,7 @@ function renderShell() {
         payload
       });
       await refreshPendingCount();
-      formEl.reset();
+      resetModuleFormDefaults(formEl);
       state.lastSyncMessage = `Sin respuesta remota (${err?.message || err}). Guardado en cola offline.`;
       renderShell();
     }
