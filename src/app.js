@@ -204,6 +204,7 @@ const state = {
   selectedAnimalTab: 'logbook',
   loadingAnimalProfile: false,
   editingAnimal: false,
+  weaningDetail: null,
   lightboxPhoto: null,
   kpis: {
     animalsCount: null,
@@ -765,11 +766,44 @@ async function syncPendingQueue() {
   }
 }
 
+async function buildWeaningDetail(targetId, weaningId = null, fallbackWeaning = null) {
+  if (!targetId) return null;
+
+  const profile = state.selectedAnimalProfile;
+  const weaning =
+    fallbackWeaning ||
+    (profile?.weanings || []).find((w) =>
+      weaningId ? String(w.id) === String(weaningId) : String(w.animal_id) === String(targetId)
+    ) ||
+    null;
+
+  let animalRow =
+    (profile?.offspring || []).find((c) => String(c.id) === String(targetId)) ||
+    (profile?.animal && String(profile.animal.id) === String(targetId) ? profile.animal : null) ||
+    (state.rowsByTable.animals || []).find((a) => String(a.id) === String(targetId)) ||
+    null;
+
+  if (!animalRow && navigator.onLine) {
+    try {
+      const { data } = await supabase.from('animals').select('*').eq('id', targetId).maybeSingle();
+      animalRow = data || null;
+    } catch {
+      // Mantiene respaldo local si falla la consulta
+    }
+  }
+
+  return {
+    animal: animalRow || { id: targetId, code: weaning?.calf_code || targetId },
+    weaning
+  };
+}
+
 async function openAnimalProfile(animalId, tab = 'logbook') {
   if (!animalId) return;
   state.loadingAnimalProfile = true;
   state.selectedAnimalTab = tab;
   state.editingAnimal = false;
+  state.weaningDetail = null;
   await renderShell();
 
   try {
@@ -1251,7 +1285,8 @@ async function renderShell() {
               canWrite: can('herd.write'),
               isEditing: state.editingAnimal,
               categories: state.categories,
-              animalsOptions: state.animalsOptions
+              animalsOptions: state.animalsOptions,
+              weaningDetail: state.weaningDetail
             })
           : ''
       : '';
@@ -1403,6 +1438,7 @@ async function renderShell() {
       state.activeModule = btn.getAttribute('data-module') || 'herd';
       state.selectedAnimalProfile = null;
       state.editingAnimal = false;
+      state.weaningDetail = null;
       state.lastSyncMessage = '';
       const nextMod = getVisibleModules().find((m) => m.id === state.activeModule) || MODULES[0];
       if (nextMod.id === 'admin') {
@@ -1433,6 +1469,7 @@ async function renderShell() {
     state.profile = null;
     state.selectedAnimalProfile = null;
     state.editingAnimal = false;
+    state.weaningDetail = null;
     state.lightboxPhoto = null;
     renderLogin();
   });
@@ -1613,12 +1650,14 @@ async function renderShell() {
   document.getElementById('close-herd-drawer')?.addEventListener('click', async () => {
     state.selectedAnimalProfile = null;
     state.editingAnimal = false;
+    state.weaningDetail = null;
     await renderShell();
   });
 
   document.querySelectorAll('[data-herd-tab]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.selectedAnimalTab = btn.getAttribute('data-herd-tab') || 'logbook';
+      state.weaningDetail = null;
       await renderShell();
     });
   });
@@ -1640,6 +1679,25 @@ async function renderShell() {
     });
   });
 
+  document.querySelectorAll('[data-view-weaning-animal]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const targetId = btn.getAttribute('data-view-weaning-animal');
+      const weaningId = btn.getAttribute('data-weaning-id');
+      if (!targetId) return;
+
+      state.weaningDetail = await buildWeaningDetail(targetId, weaningId);
+      await renderShell();
+      document
+        .querySelector('[data-close-weaning-detail]')
+        ?.parentElement?.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  });
+
+  document.querySelector('[data-close-weaning-detail]')?.addEventListener('click', async () => {
+    state.weaningDetail = null;
+    await renderShell();
+  });
+
   document.getElementById('weaning-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!can('herd.write')) {
@@ -1659,7 +1717,7 @@ async function renderShell() {
     const notes = String(fd.get('notes') ?? '').trim() || null;
 
     try {
-      await recordWeaning(supabase, {
+      const createdWeaning = await recordWeaning(supabase, {
         animalId: targetAnimalId,
         weaningDate: String(fd.get('weaning_date') || todayIsoDate()),
         weaningAgeDays: ageRaw === '' ? null : Number(ageRaw),
@@ -1676,7 +1734,16 @@ async function renderShell() {
       state.lastSyncMessage = navigator.onLine
         ? 'Destete guardado en Supabase.'
         : 'Destete guardado en cola offline.';
+      await loadDashboardData('animals', { skipRender: true });
       await openAnimalProfile(animalId, 'weaning');
+      state.weaningDetail = await buildWeaningDetail(
+        targetAnimalId,
+        createdWeaning?.id || null,
+        createdWeaning && typeof createdWeaning === 'object' && createdWeaning.weaning_date
+          ? createdWeaning
+          : null
+      );
+      await renderShell();
     } catch (err) {
       state.lastSyncMessage = `Error al guardar destete: ${err?.message || err}`;
       await renderShell();
@@ -1834,6 +1901,7 @@ async function initApp() {
       state.profile = null;
       state.selectedAnimalProfile = null;
       state.editingAnimal = false;
+      state.weaningDetail = null;
       state.lightboxPhoto = null;
       renderLogin();
       return;
