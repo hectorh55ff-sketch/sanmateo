@@ -30,11 +30,10 @@ const MODULES = [
     id: 'milk',
     label: 'Ordeño',
     table: 'milk_records',
-    searchKeys: ['tag_code', 'animal_id', 'lot_id', 'shift', 'notes'],
+    searchKeys: ['notes', 'recorded_by'],
     fields: [
-      { name: 'tag_code', label: 'Arete / Lote', type: 'text', required: true, placeholder: 'Lote Mañana' },
       { name: 'liters', label: 'Litros', type: 'number', required: true, placeholder: '12.5' },
-      { name: 'shift', label: 'Jornada', type: 'text', required: true, placeholder: 'AM / PM' }
+      { name: 'notes', label: 'Lote / Jornada / Notas', type: 'text', required: false, placeholder: 'Lote diurno · AM' }
     ]
   },
   {
@@ -62,22 +61,22 @@ const MODULES = [
     id: 'paddocks',
     label: 'Potreros',
     table: 'paddocks',
-    searchKeys: ['name', 'code', 'forage', 'status'],
+    searchKeys: ['name', 'forage_type', 'status', 'notes'],
     fields: [
       { name: 'name', label: 'Potrero', type: 'text', required: true, placeholder: 'Potrero 01' },
-      { name: 'forage', label: 'Pasto / Forraje', type: 'text', required: true, placeholder: 'Massai / Cuba 22' },
-      { name: 'status', label: 'Estado', type: 'text', required: true, placeholder: 'En descanso / Pastoreo' }
+      { name: 'forage_type', label: 'Pasto / Forraje', type: 'text', required: false, placeholder: 'Massai / Cuba 22' },
+      { name: 'status', label: 'Estado', type: 'text', required: true, placeholder: 'descanso' }
     ]
   },
   {
     id: 'health',
     label: 'Salud y Reproducción',
     table: 'health_events',
-    searchKeys: ['tag_code', 'event_type', 'notes'],
+    searchKeys: ['event_type', 'scope', 'notes'],
     fields: [
-      { name: 'tag_code', label: 'Animal / Referencia', type: 'text', required: true, placeholder: 'SM-001' },
       { name: 'event_type', label: 'Evento', type: 'text', required: true, placeholder: 'Vacunación / Servicio' },
-      { name: 'notes', label: 'Observaciones', type: 'text', required: false, placeholder: 'Detalle opcional' }
+      { name: 'scope', label: 'Ámbito', type: 'text', required: true, placeholder: 'animal / lote / general' },
+      { name: 'notes', label: 'Observaciones', type: 'text', required: false, placeholder: 'Ej. SM-001 · Detalle opcional' }
     ]
   }
 ];
@@ -126,6 +125,61 @@ function normalizeSex(value) {
   const s = String(value ?? '').trim().toUpperCase();
   if (s.startsWith('M') || s.startsWith('MACH')) return 'M';
   return 'F';
+}
+
+function normalizePayloadForTable(table, payload, userId) {
+  const clean = { ...(payload || {}) };
+  delete clean.tag_code;
+  delete clean.shift;
+  delete clean.forage;
+
+  if (table === 'finance_transactions') {
+    delete clean.created_by;
+    return {
+      ...clean,
+      recorded_by: clean.recorded_by ?? userId ?? null,
+      tx_date: clean.tx_date || new Date().toISOString().slice(0, 10),
+      created_at: clean.created_at || new Date().toISOString()
+    };
+  }
+
+  if (table === 'milk_records') {
+    delete clean.created_by;
+    return {
+      ...clean,
+      recorded_by: clean.recorded_by ?? userId ?? null,
+      created_at: clean.created_at || new Date().toISOString()
+    };
+  }
+
+  if (table === 'animals') {
+    return {
+      ...clean,
+      sex: normalizeSex(clean.sex),
+      created_by: clean.created_by ?? userId ?? null,
+      created_at: clean.created_at || new Date().toISOString()
+    };
+  }
+
+  if (table === 'paddocks') {
+    return {
+      ...clean,
+      status: clean.status || 'descanso',
+      created_by: clean.created_by ?? userId ?? null,
+      created_at: clean.created_at || new Date().toISOString()
+    };
+  }
+
+  if (table === 'health_events') {
+    return {
+      ...clean,
+      scope: clean.scope || 'general',
+      created_by: clean.created_by ?? userId ?? null,
+      created_at: clean.created_at || new Date().toISOString()
+    };
+  }
+
+  return clean;
 }
 
 function setNetworkBadge() {
@@ -213,6 +267,7 @@ async function loadDashboardData(activeTable) {
         state.rowsByTable.milk_records = milkRes.value;
         state.tableErrors.milk_records = '';
         state.kpis.milkLiters = milkRes.value.reduce((sum, row) => {
+          if (row.is_discarded) return sum;
           const val = Number(row.liters ?? row.volume_liters ?? row.quantity ?? 0);
           return sum + (Number.isFinite(val) ? val : 0);
         }, 0);
@@ -256,15 +311,11 @@ async function executeOperation(op) {
     throw new Error('Operación offline incompleta.');
   }
 
-  let normalizedPayload = payload;
-  if (table === 'animals') {
-    const { tag_code: _ignoredTagCode, ...restPayload } = payload;
-    normalizedPayload = {
-      ...restPayload,
-      sex: normalizeSex(payload.sex),
-      code: payload.code || payload.tag_code
-    };
-  }
+  const normalizedPayload = normalizePayloadForTable(
+    table,
+    payload,
+    state.session?.user?.id || null
+  );
 
   if (action === 'upsert') {
     const { error } = await supabase.from(table).upsert(normalizedPayload);
@@ -665,30 +716,21 @@ function renderShell() {
     e.preventDefault();
     const formEl = e.currentTarget;
     const formData = new FormData(formEl);
-    const isFinance = currentModule.table === 'finance_transactions';
-    const payload = isFinance
-      ? {
-          recorded_by: state.session?.user?.id || null,
-          tx_date: new Date().toISOString().slice(0, 10),
-          created_at: new Date().toISOString()
-        }
-      : {
-          created_by: state.session?.user?.id || null,
-          created_at: new Date().toISOString()
-        };
+    const rawPayload = {};
 
     for (const [key, value] of formData.entries()) {
       const trimmed = String(value).trim();
       if (trimmed === '') continue;
       const isNumber = formEl.querySelector(`[name="${key}"]`)?.getAttribute('type') === 'number';
       const numeric = Number(trimmed);
-      payload[key] = isNumber && !Number.isNaN(numeric) ? numeric : trimmed;
+      rawPayload[key] = isNumber && !Number.isNaN(numeric) ? numeric : trimmed;
     }
 
-    if (currentModule.table === 'animals') {
-      delete payload.tag_code;
-      payload.sex = normalizeSex(payload.sex);
-    }
+    const payload = normalizePayloadForTable(
+      currentModule.table,
+      rawPayload,
+      state.session?.user?.id || null
+    );
 
     const feedbackEl = document.getElementById('module-feedback');
 
