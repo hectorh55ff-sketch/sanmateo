@@ -138,23 +138,45 @@ export async function recordWeaning(
     priceVes = null,
     priceType = 'estimated_market',
     destinationPaddockId = null,
+    destinationLot = null,
     notes = null,
     actorId,
     channel,
     isOnline
   }
 ) {
+  const cleanWeight =
+    weaningWeightKg !== null && weaningWeightKg !== '' && Number.isFinite(Number(weaningWeightKg))
+      ? Number(weaningWeightKg)
+      : null;
+  const cleanAgeDays =
+    weaningAgeDays !== null && weaningAgeDays !== '' && Number.isFinite(Number(weaningAgeDays))
+      ? Number(weaningAgeDays)
+      : null;
+  const cleanPriceUsd =
+    priceUsd !== null && priceUsd !== '' && Number.isFinite(Number(priceUsd))
+      ? Number(priceUsd)
+      : null;
+  const cleanPriceVes =
+    priceVes !== null && priceVes !== '' && Number.isFinite(Number(priceVes))
+      ? Number(priceVes)
+      : null;
+
+  const combinedNotes = [destinationLot ? `Destino: ${destinationLot}` : null, notes || null]
+    .filter(Boolean)
+    .join(' · ') || null;
+
   const row = {
     client_id: crypto.randomUUID(),
     animal_id: animalId,
     weaning_date: weaningDate,
-    weaning_weight_kg: weaningWeightKg !== null && weaningWeightKg !== '' ? Number(weaningWeightKg) : null,
-    weaning_age_days: weaningAgeDays !== null && weaningAgeDays !== '' ? Number(weaningAgeDays) : null,
-    price_usd: priceUsd !== null && priceUsd !== '' ? Number(priceUsd) : null,
-    price_ves: priceVes !== null && priceVes !== '' ? Number(priceVes) : null,
+    weaning_weight_kg: cleanWeight,
+    weaning_age_days: cleanAgeDays,
+    price_usd: cleanPriceUsd,
+    price_ves: cleanPriceVes,
     price_type: priceType,
     destination_paddock_id: destinationPaddockId || null,
-    notes: notes || null,
+    notes: combinedNotes,
     created_by: actorId
   };
 
@@ -168,8 +190,39 @@ export async function recordWeaning(
     });
   }
 
-  const { data, error } = await supabase.from('animal_weanings').insert(row).select().single();
+  let { data, error } = await supabase.from('animal_weanings').insert(row).select().single();
+
+  // Respaldo si la tabla no tiene destination_paddock_id o notes
+  if (error && /column/i.test(error.message || '')) {
+    const fallbackRow = {
+      client_id: row.client_id,
+      animal_id: row.animal_id,
+      weaning_date: row.weaning_date,
+      weaning_weight_kg: row.weaning_weight_kg,
+      weaning_age_days: row.weaning_age_days,
+      price_usd: row.price_usd,
+      price_ves: row.price_ves,
+      price_type: row.price_type,
+      created_by: row.created_by
+    };
+    const retry = await supabase.from('animal_weanings').insert(fallbackRow).select().single();
+    data = retry.data;
+    error = retry.error;
+  }
+
   if (error) throw error;
+
+  // Actualiza peso/estado del animal destetado si aplica (sin romper si falla)
+  const animalPatch = { updated_at: new Date().toISOString() };
+  if (cleanWeight != null) {
+    animalPatch.last_weight_kg = cleanWeight;
+    animalPatch.last_weight_at = new Date().toISOString();
+  }
+  if (priceType === 'sold') {
+    animalPatch.status = 'vendido';
+  }
+  await supabase.from('animals').update(animalPatch).eq('id', animalId);
+
   return data;
 }
 
@@ -233,23 +286,45 @@ export async function getAnimalProfile(supabase, animalId) {
   }
 
   const weighings = weighingsRes.status === 'fulfilled' ? weighingsRes.value.data || [] : [];
-  const weanings = weaningsRes.status === 'fulfilled' ? weaningsRes.value.data || [] : [];
+  const ownWeanings = weaningsRes.status === 'fulfilled' ? weaningsRes.value.data || [] : [];
   const rawOffspring = offspringRes.status === 'fulfilled' ? offspringRes.value.data || [] : [];
   const healthApplications = healthRes.status === 'fulfilled' ? healthRes.value.data || [] : [];
   const financeTx = financeRes.status === 'fulfilled' ? financeRes.value.data || [] : [];
   const photos = photosRes.status === 'fulfilled' ? photosRes.value.data || [] : [];
   const logbook = logbookRes.status === 'fulfilled' ? logbookRes.value.data || [] : [];
 
-  // Consultar si las crías ya tienen registro en animal_weanings
-  let weanedMap = new Map();
+  const offspringCodeMap = new Map(rawOffspring.map((c) => [c.id, c.code || '']));
+  const weanedMap = new Map();
+  let offspringWeanings = [];
+
   if (rawOffspring.length > 0) {
     const offspringIds = rawOffspring.map((c) => c.id);
     const { data: offWeanings } = await supabase
       .from('animal_weanings')
       .select('*')
-      .in('animal_id', offspringIds);
-    (offWeanings || []).forEach((w) => weanedMap.set(w.animal_id, w));
+      .in('animal_id', offspringIds)
+      .order('weaning_date', { ascending: false });
+
+    offspringWeanings = (offWeanings || []).map((w) => ({
+      ...w,
+      calf_code: offspringCodeMap.get(w.animal_id) || null
+    }));
+    offspringWeanings.forEach((w) => weanedMap.set(w.animal_id, w));
   }
+
+  // Combina destetes propios y de crías vinculadas sin duplicar IDs
+  const weaningsById = new Map();
+  [...ownWeanings, ...offspringWeanings].forEach((w) => {
+    if (!weaningsById.has(w.id)) {
+      weaningsById.set(w.id, {
+        ...w,
+        calf_code: w.calf_code || (w.animal_id === animal.id ? animal.code : null)
+      });
+    }
+  });
+  const weanings = Array.from(weaningsById.values()).sort(
+    (a, b) => new Date(b.weaning_date || b.created_at || 0) - new Date(a.weaning_date || a.created_at || 0)
+  );
 
   const offspring = rawOffspring
     .map((c) => {
@@ -264,7 +339,6 @@ export async function getAnimalProfile(supabase, animalId) {
         ageDays
       };
     })
-    // Primero las crías SIN destetar (más recientes arriba), luego las destetadas
     .sort((a, b) => {
       if (a.isWeaned !== b.isWeaned) return a.isWeaned ? 1 : -1;
       const ta = a.birth_date ? new Date(a.birth_date).getTime() : 0;
