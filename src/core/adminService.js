@@ -1,5 +1,13 @@
 import { supabase } from './supabaseClient.js';
 
+const ALLOWED_PURGE_TABLES = new Set([
+  'animals',
+  'milk_records',
+  'finance_transactions',
+  'paddocks',
+  'health_events'
+]);
+
 export async function listProfiles() {
   const { data, error } = await supabase
     .from('profiles')
@@ -11,11 +19,17 @@ export async function listProfiles() {
 }
 
 export async function updateProfileRole(userId, { role_id, is_active }, actorId = null) {
+  const normalizedRole = String(role_id || '').trim().toLowerCase();
+  if (!normalizedRole) {
+    throw new Error('El rol es obligatorio.');
+  }
+
+  const activeFlag = Boolean(is_active);
   const { error } = await supabase
     .from('profiles')
     .update({
-      role_id,
-      is_active: Boolean(is_active),
+      role_id: normalizedRole,
+      is_active: activeFlag,
       updated_at: new Date().toISOString()
     })
     .eq('id', userId);
@@ -27,8 +41,105 @@ export async function updateProfileRole(userId, { role_id, is_active }, actorId 
     action: 'update_profile',
     targetTable: 'profiles',
     targetId: userId,
-    details: { role_id, is_active: Boolean(is_active) }
+    details: { role_id: normalizedRole, is_active: activeFlag }
   });
+}
+
+export async function listRolePermissions() {
+  const { data, error } = await supabase
+    .from('role_permissions')
+    .select('role_id, module_key, can_view, can_create, can_edit, can_delete, updated_at')
+    .order('role_id', { ascending: true })
+    .order('module_key', { ascending: true });
+
+  if (error) throw new Error(error.message);
+  return Array.isArray(data) ? data : [];
+}
+
+export async function getPermissionsForRole(roleId) {
+  if (!roleId) return {};
+  const { data, error } = await supabase
+    .from('role_permissions')
+    .select('module_key, can_view, can_create, can_edit, can_delete')
+    .eq('role_id', roleId);
+
+  if (error) throw new Error(error.message);
+
+  const map = {};
+  for (const row of data || []) {
+    map[row.module_key] = {
+      can_view: Boolean(row.can_view),
+      can_create: Boolean(row.can_create),
+      can_edit: Boolean(row.can_edit),
+      can_delete: Boolean(row.can_delete)
+    };
+  }
+  return map;
+}
+
+export async function saveRolePermission(perm, actorId = null) {
+  const payload = {
+    role_id: String(perm.role_id || '').trim().toLowerCase(),
+    module_key: String(perm.module_key || '').trim().toLowerCase(),
+    can_view: Boolean(perm.can_view),
+    can_create: Boolean(perm.can_create),
+    can_edit: Boolean(perm.can_edit),
+    can_delete: Boolean(perm.can_delete),
+    updated_at: new Date().toISOString()
+  };
+
+  if (!payload.role_id || !payload.module_key) {
+    throw new Error('role_id y module_key son obligatorios.');
+  }
+
+  const { error } = await supabase
+    .from('role_permissions')
+    .upsert(payload, { onConflict: 'role_id,module_key' });
+
+  if (error) throw new Error(error.message);
+
+  await logAuditAction({
+    actorId,
+    action: 'save_role_permission',
+    targetTable: 'role_permissions',
+    targetId: `${payload.role_id}:${payload.module_key}`,
+    details: payload
+  });
+}
+
+export async function inviteOrCreateUser({ email, full_name, role_id, password }, actorId = null) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanName = String(full_name || '').trim();
+  const cleanRole = String(role_id || 'lectura').trim().toLowerCase();
+
+  if (!cleanEmail) {
+    throw new Error('El correo electrónico es obligatorio.');
+  }
+
+  const { data, error } = await supabase.functions.invoke('admin-create-user', {
+    body: {
+      email: cleanEmail,
+      full_name: cleanName || cleanEmail.split('@')[0],
+      role_id: cleanRole,
+      password: password || undefined
+    }
+  });
+
+  if (error) {
+    throw new Error(
+      `No se pudo crear el usuario desde la app (${error.message}). Despliega la Edge Function admin-create-user o crea el usuario en Supabase Auth > Users y asigna su rol aquí.`
+    );
+  }
+
+  await logAuditAction({
+    actorId,
+    action: 'create_user',
+    targetTable: 'profiles',
+    targetId: data?.user_id || cleanEmail,
+    details: { email: cleanEmail, full_name: cleanName, role_id: cleanRole }
+  });
+
+  return data;
 }
 
 export async function getAppSettings() {
@@ -66,14 +177,7 @@ export async function saveAppSetting(key, value, actorId = null) {
 }
 
 export async function deleteRemoteRecord(table, id, actorId = null) {
-  const allowedTables = new Set([
-    'animals',
-    'milk_records',
-    'finance_transactions',
-    'paddocks',
-    'health_events'
-  ]);
-  if (!allowedTables.has(table)) {
+  if (!ALLOWED_PURGE_TABLES.has(table)) {
     throw new Error('Tabla no permitida para borrado administrativo.');
   }
 
