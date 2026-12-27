@@ -81,6 +81,16 @@ const MODULES = [
           { value: 'no_aplica', label: 'No aplica' }
         ]
       },
+      {
+        name: 'pregnancy_months',
+        label: 'Meses aprox. preñez',
+        type: 'number',
+        required: false,
+        min: 0,
+        max: 10,
+        step: '0.5',
+        placeholder: 'Ej. 4.5'
+      },
       { name: 'birth_date', label: 'Fecha nacimiento', type: 'date', required: false },
       { name: 'birth_weight_kg', label: 'Peso nac. / inicial (kg)', type: 'number', required: false, placeholder: '35' },
       { name: 'acquisition_price_usd', label: 'Precio compra USD (si aplica)', type: 'number', required: false, placeholder: '0' },
@@ -449,6 +459,15 @@ function normalizePayloadForTable(table, payload, userId) {
       clean.acquisition_price_usd !== undefined && clean.acquisition_price_usd !== '' && clean.acquisition_price_usd !== null
         ? Number(clean.acquisition_price_usd)
         : null;
+    const reproStatus = clean.reproductive_status || 'vacia';
+    const rawMonths =
+      clean.pregnancy_months !== undefined && clean.pregnancy_months !== '' && clean.pregnancy_months !== null
+        ? Number(clean.pregnancy_months)
+        : null;
+    const pregnancyMonths =
+      reproStatus === 'prenada' && Number.isFinite(rawMonths) && rawMonths >= 0
+        ? Math.min(10, rawMonths)
+        : null;
 
     return {
       ...clean,
@@ -457,7 +476,8 @@ function normalizePayloadForTable(table, payload, userId) {
       breed: clean.breed || null,
       sex: normalizeSex(clean.sex),
       status: clean.status || 'activo',
-      reproductive_status: clean.reproductive_status || 'vacia',
+      reproductive_status: reproStatus,
+      pregnancy_months: pregnancyMonths,
       birth_date: clean.birth_date || null,
       birth_weight_kg: Number.isFinite(birthWeight) ? birthWeight : null,
       last_weight_kg:
@@ -689,11 +709,21 @@ async function insertOrUpsert(table, payload) {
     return data;
   }
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from(table)
     .insert(payload)
     .select()
     .maybeSingle();
+
+  // Respaldo si public.animals aún no tiene pregnancy_months
+  if (error && table === 'animals' && /pregnancy_months/i.test(error.message || '')) {
+    const fallback = { ...payload };
+    delete fallback.pregnancy_months;
+    const retry = await supabase.from(table).insert(fallback).select().maybeSingle();
+    data = retry.data;
+    error = retry.error;
+  }
+
   if (error) throw new Error(error.message);
   return data;
 }
@@ -722,7 +752,13 @@ async function executeOperation(op) {
 
   if (action === 'update' && normalizedPayload.id) {
     const { id, ...rest } = normalizedPayload;
-    const { error } = await supabase.from(table).update(rest).eq('id', id);
+    let { error } = await supabase.from(table).update(rest).eq('id', id);
+    if (error && table === 'animals' && /pregnancy_months/i.test(error.message || '')) {
+      const fallback = { ...rest };
+      delete fallback.pregnancy_months;
+      const retry = await supabase.from(table).update(fallback).eq('id', id);
+      error = retry.error;
+    }
     if (error) throw new Error(error.message);
     return;
   }
@@ -989,6 +1025,10 @@ function renderTable(currentModule, rows) {
                 const origin = row.origin_type === 'purchased' ? 'Compra' : 'Nacimiento';
                 const weight = row.last_weight_kg ?? row.birth_weight_kg;
                 const caption = `${row.code || ''}${row.name ? ` · ${row.name}` : ''}`;
+                const reproLabel =
+                  row.reproductive_status === 'prenada' && row.pregnancy_months != null
+                    ? `prenada (${row.pregnancy_months} m)`
+                    : (row.reproductive_status || '—');
                 return `
                   <tr style="background:${isPending ? '#fffbeb' : '#ffffff'};">
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;white-space:nowrap;">
@@ -1021,7 +1061,7 @@ function renderTable(currentModule, rows) {
                       ${row.breed ? `<div style="font-size:11px;color:#6b7280;">${escapeHtml(row.breed)}</div>` : ''}
                     </td>
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;color:#374151;">
-                      <div>${escapeHtml(row.reproductive_status || '—')}</div>
+                      <div>${escapeHtml(reproLabel)}</div>
                       <div style="font-size:11px;color:#6b7280;">${escapeHtml(origin)}</div>
                     </td>
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;color:#374151;white-space:nowrap;">
@@ -1177,13 +1217,18 @@ function renderFieldInput(field) {
   }
 
   const defaultValue = field.type === 'date' ? todayIsoDate() : '';
+  const minAttr = field.min !== undefined ? `min="${escapeHtml(field.min)}"` : '';
+  const maxAttr = field.max !== undefined ? `max="${escapeHtml(field.max)}"` : '';
+  const stepAttr = field.type === 'number' ? `step="${escapeHtml(field.step || 'any')}"` : '';
 
   return `
     <input
       name="${field.name}"
       type="${field.type}"
       value="${escapeHtml(defaultValue)}"
-      step="${field.type === 'number' ? 'any' : ''}"
+      ${minAttr}
+      ${maxAttr}
+      ${stepAttr}
       ${field.required ? 'required' : ''}
       placeholder="${escapeHtml(field.placeholder || '')}"
       style="padding:10px;border:1px solid #9ca3af;border-radius:8px;"
@@ -1250,6 +1295,24 @@ function resetModuleFormDefaults(formEl) {
   const dateInput = formEl.querySelector('input[type="date"]');
   if (dateInput) {
     dateInput.value = todayIsoDate();
+  }
+  syncPregnancyMonthsVisibility(formEl);
+}
+
+function syncPregnancyMonthsVisibility(formEl) {
+  if (!formEl) return;
+  const reproSelect = formEl.querySelector('[name="reproductive_status"]');
+  const monthsInput = formEl.querySelector('[name="pregnancy_months"]');
+  if (!reproSelect || !monthsInput) return;
+
+  const isPregnant = reproSelect.value === 'prenada';
+  const labelEl = monthsInput.closest('label');
+  if (labelEl) {
+    labelEl.style.opacity = isPregnant ? '1' : '0.55';
+  }
+  monthsInput.disabled = !isPregnant;
+  if (!isPregnant) {
+    monthsInput.value = '';
   }
 }
 
@@ -1415,6 +1478,14 @@ async function renderShell() {
     ${renderLightboxModal()}
   `;
 
+  const moduleFormEl = document.getElementById('module-form');
+  if (moduleFormEl && currentModule.id === 'herd') {
+    syncPregnancyMonthsVisibility(moduleFormEl);
+    moduleFormEl
+      .querySelector('[name="reproductive_status"]')
+      ?.addEventListener('change', () => syncPregnancyMonthsVisibility(moduleFormEl));
+  }
+
   document.querySelectorAll('[data-lightbox-url]').forEach((img) => {
     img.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -1565,7 +1636,16 @@ async function renderShell() {
     await renderShell();
   });
 
-  document.getElementById('edit-animal-form')?.addEventListener('submit', async (e) => {
+  const editAnimalForm = document.getElementById('edit-animal-form');
+  if (editAnimalForm) {
+    const syncEditMonths = () => syncPregnancyMonthsVisibility(editAnimalForm);
+    syncEditMonths();
+    editAnimalForm
+      .querySelector('[name="reproductive_status"]')
+      ?.addEventListener('change', syncEditMonths);
+  }
+
+  editAnimalForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!can('herd.write')) {
       state.lastSyncMessage = 'No tienes permiso para editar animales.';
@@ -1585,7 +1665,9 @@ async function renderShell() {
       const trimmed = String(v).trim();
       if (trimmed === '') {
         raw[k] = null;
-      } else if (['birth_weight_kg', 'last_weight_kg', 'acquisition_price_usd'].includes(k)) {
+      } else if (
+        ['birth_weight_kg', 'last_weight_kg', 'acquisition_price_usd', 'pregnancy_months'].includes(k)
+      ) {
         const num = Number(trimmed);
         raw[k] = Number.isFinite(num) ? num : null;
       } else {
@@ -1620,7 +1702,13 @@ async function renderShell() {
     }
 
     try {
-      const { error } = await supabase.from('animals').update(patch).eq('id', animalId);
+      let { error } = await supabase.from('animals').update(patch).eq('id', animalId);
+      if (error && /pregnancy_months/i.test(error.message || '')) {
+        const fallback = { ...patch };
+        delete fallback.pregnancy_months;
+        const retry = await supabase.from('animals').update(fallback).eq('id', animalId);
+        error = retry.error;
+      }
       if (error) throw new Error(error.message);
 
       let photoWarning = '';
