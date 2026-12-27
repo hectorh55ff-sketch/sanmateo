@@ -17,8 +17,14 @@ export async function saveAnimal(
     name = null,
     sex,
     category,
+    breed = null,
     reproductiveStatus = 'vacia',
     birthDate = null,
+    birthWeightKg = null,
+    lastWeightKg = null,
+    originType = 'born_on_farm',
+    acquisitionPriceUsd = null,
+    acquisitionPriceVes = null,
     damId = null,
     sireId = null,
     actorId,
@@ -26,17 +32,34 @@ export async function saveAnimal(
     isOnline
   }
 ) {
+  const now = new Date().toISOString();
+  const initialWeight =
+    lastWeightKg !== null && lastWeightKg !== ''
+      ? Number(lastWeightKg)
+      : birthWeightKg !== null && birthWeightKg !== ''
+        ? Number(birthWeightKg)
+        : null;
+
   const row = {
     client_id: crypto.randomUUID(),
     code: code.trim().toUpperCase(),
     name: name || null,
     sex,
     category,
+    breed: breed || null,
     status: 'activo',
     reproductive_status: reproductiveStatus,
     birth_date: birthDate || null,
+    birth_weight_kg: birthWeightKg !== null && birthWeightKg !== '' ? Number(birthWeightKg) : null,
+    origin_type: originType || 'born_on_farm',
+    acquisition_price_usd:
+      acquisitionPriceUsd !== null && acquisitionPriceUsd !== '' ? Number(acquisitionPriceUsd) : null,
+    acquisition_price_ves:
+      acquisitionPriceVes !== null && acquisitionPriceVes !== '' ? Number(acquisitionPriceVes) : null,
     dam_id: damId || null,
     sire_id: sireId || null,
+    last_weight_kg: initialWeight,
+    last_weight_at: initialWeight != null ? now : null,
     created_by: actorId
   };
 
@@ -52,6 +75,19 @@ export async function saveAnimal(
 
   const { data, error } = await supabase.from('animals').insert(row).select().single();
   if (error) throw error;
+
+  if (initialWeight != null) {
+    await supabase.from('weighings').insert({
+      client_id: crypto.randomUUID(),
+      animal_id: data.id,
+      weight_kg: initialWeight,
+      weighed_at: birthDate ? `${birthDate}T12:00:00.000Z` : now,
+      method: 'bascula',
+      notes: originType === 'born_on_farm' ? 'Peso de nacimiento / ingreso' : 'Peso inicial de compra',
+      recorded_by: actorId
+    });
+  }
+
   return data;
 }
 
@@ -139,7 +175,7 @@ export async function recordWeaning(
 
 export async function setAnimalStatus(
   supabase,
-  { animalId, status, actorId, isOnline }
+  { animalId, status, isOnline }
 ) {
   const payload = {
     id: animalId,
@@ -180,7 +216,11 @@ export async function getAnimalProfile(supabase, animalId) {
     supabase.from('animals').select('*').eq('id', animalId).single(),
     supabase.from('weighings').select('*').eq('animal_id', animalId).order('weighed_at', { ascending: false }),
     supabase.from('animal_weanings').select('*').eq('animal_id', animalId).order('weaning_date', { ascending: false }),
-    supabase.from('animals').select('id, code, name, sex, category, status, birth_date, last_weight_kg').or(`dam_id.eq.${animalId},sire_id.eq.${animalId}`),
+    supabase
+      .from('animals')
+      .select('id, code, name, sex, category, status, birth_date, birth_weight_kg, last_weight_kg, origin_type')
+      .or(`dam_id.eq.${animalId},sire_id.eq.${animalId}`)
+      .order('birth_date', { ascending: false }),
     supabase.from('health_applications').select('*, health_events(*)').eq('animal_id', animalId).order('created_at', { ascending: false }),
     supabase.from('finance_transactions').select('*').eq('animal_id', animalId).order('tx_date', { ascending: false }),
     supabase.from('animal_photos').select('*').eq('animal_id', animalId).order('taken_at', { ascending: false }),
@@ -194,11 +234,43 @@ export async function getAnimalProfile(supabase, animalId) {
 
   const weighings = weighingsRes.status === 'fulfilled' ? weighingsRes.value.data || [] : [];
   const weanings = weaningsRes.status === 'fulfilled' ? weaningsRes.value.data || [] : [];
-  const offspring = offspringRes.status === 'fulfilled' ? offspringRes.value.data || [] : [];
+  const rawOffspring = offspringRes.status === 'fulfilled' ? offspringRes.value.data || [] : [];
   const healthApplications = healthRes.status === 'fulfilled' ? healthRes.value.data || [] : [];
   const financeTx = financeRes.status === 'fulfilled' ? financeRes.value.data || [] : [];
   const photos = photosRes.status === 'fulfilled' ? photosRes.value.data || [] : [];
   const logbook = logbookRes.status === 'fulfilled' ? logbookRes.value.data || [] : [];
+
+  // Consultar si las crías ya tienen registro en animal_weanings
+  let weanedMap = new Map();
+  if (rawOffspring.length > 0) {
+    const offspringIds = rawOffspring.map((c) => c.id);
+    const { data: offWeanings } = await supabase
+      .from('animal_weanings')
+      .select('*')
+      .in('animal_id', offspringIds);
+    (offWeanings || []).forEach((w) => weanedMap.set(w.animal_id, w));
+  }
+
+  const offspring = rawOffspring
+    .map((c) => {
+      const weaningRecord = weanedMap.get(c.id) || null;
+      const ageDays = c.birth_date
+        ? Math.max(0, Math.round((Date.now() - new Date(c.birth_date).getTime()) / 86400000))
+        : null;
+      return {
+        ...c,
+        isWeaned: Boolean(weaningRecord),
+        weaningRecord,
+        ageDays
+      };
+    })
+    // Primero las crías SIN destetar (más recientes arriba), luego las destetadas
+    .sort((a, b) => {
+      if (a.isWeaned !== b.isWeaned) return a.isWeaned ? 1 : -1;
+      const ta = a.birth_date ? new Date(a.birth_date).getTime() : 0;
+      const tb = b.birth_date ? new Date(b.birth_date).getTime() : 0;
+      return tb - ta;
+    });
 
   return {
     animal,
@@ -227,7 +299,12 @@ export function computeWeaningStats(animal, weighings = [], weanings = []) {
   }
 
   const birthMs = animal?.birth_date ? new Date(animal.birth_date).getTime() : null;
-  const birthWeight = weighings.length ? Number(weighings[weighings.length - 1].weight_kg) : null;
+  const birthWeight =
+    animal?.birth_weight_kg != null
+      ? Number(animal.birth_weight_kg)
+      : weighings.length
+        ? Number(weighings[weighings.length - 1].weight_kg)
+        : null;
 
   const enriched = weanings.map((w) => {
     const weaningMs = w.weaning_date ? new Date(w.weaning_date).getTime() : null;
