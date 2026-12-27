@@ -12,8 +12,18 @@ const MODULES = [
     table: 'animals',
     searchKeys: ['tag_code', 'code', 'name', 'category', 'sex', 'breed'],
     fields: [
-      { name: 'tag_code', label: 'Arete / Chapa', type: 'text', required: true, placeholder: 'SM-001' },
-      { name: 'sex', label: 'Sexo', type: 'text', required: true, placeholder: 'Hembra / Macho' },
+      { name: 'code', label: 'Código / Chapa', type: 'text', required: true, placeholder: 'SM-001' },
+      { name: 'tag_code', label: 'Arete', type: 'text', required: false, placeholder: '001' },
+      {
+        name: 'sex',
+        label: 'Sexo',
+        type: 'select',
+        required: true,
+        options: [
+          { value: 'F', label: 'Hembra (F)' },
+          { value: 'M', label: 'Macho (M)' }
+        ]
+      },
       { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Vaca / Novilla / Maute' }
     ]
   },
@@ -37,7 +47,16 @@ const MODULES = [
       { name: 'description', label: 'Descripción', type: 'text', required: true, placeholder: 'Mantenimiento / Venta leche' },
       { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Concentrado / Taller' },
       { name: 'amount_usd', label: 'Monto USD', type: 'number', required: true, placeholder: '100' },
-      { name: 'tx_type', label: 'Tipo', type: 'text', required: true, placeholder: 'ingreso / gasto' }
+      {
+        name: 'tx_type',
+        label: 'Tipo',
+        type: 'select',
+        required: true,
+        options: [
+          { value: 'ingreso', label: 'Ingreso' },
+          { value: 'egreso', label: 'Egreso' }
+        ]
+      }
     ]
   },
   {
@@ -96,6 +115,18 @@ function escapeHtml(value) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function formatUsd(amount) {
+  if (amount === null || amount === undefined || Number.isNaN(Number(amount))) return '—';
+  const num = Number(amount);
+  return num < 0 ? `-$${Math.abs(num).toFixed(2)}` : `$${num.toFixed(2)}`;
+}
+
+function normalizeSex(value) {
+  const s = String(value ?? '').trim().toUpperCase();
+  if (s.startsWith('M') || s.startsWith('MACH')) return 'M';
+  return 'F';
 }
 
 function setNetworkBadge() {
@@ -226,20 +257,29 @@ async function executeOperation(op) {
     throw new Error('Operación offline incompleta.');
   }
 
+  const normalizedPayload =
+    table === 'animals'
+      ? {
+          ...payload,
+          sex: normalizeSex(payload.sex),
+          code: payload.code || payload.tag_code
+        }
+      : payload;
+
   if (action === 'upsert') {
-    const { error } = await supabase.from(table).upsert(payload);
+    const { error } = await supabase.from(table).upsert(normalizedPayload);
     if (error) throw new Error(error.message);
     return;
   }
 
-  if (action === 'update' && payload.id) {
-    const { id, ...rest } = payload;
+  if (action === 'update' && normalizedPayload.id) {
+    const { id, ...rest } = normalizedPayload;
     const { error } = await supabase.from(table).update(rest).eq('id', id);
     if (error) throw new Error(error.message);
     return;
   }
 
-  const { error } = await supabase.from(table).insert(payload);
+  const { error } = await supabase.from(table).insert(normalizedPayload);
   if (error) throw new Error(error.message);
 }
 
@@ -454,6 +494,36 @@ function renderTable(currentModule, rows) {
   `;
 }
 
+function renderFieldInput(field) {
+  if (field.type === 'select' && Array.isArray(field.options)) {
+    return `
+      <select
+        name="${field.name}"
+        ${field.required ? 'required' : ''}
+        style="padding:10px;border:1px solid #9ca3af;border-radius:8px;background:#ffffff;"
+      >
+        ${field.options
+          .map(
+            (opt) =>
+              `<option value="${escapeHtml(opt.value)}">${escapeHtml(opt.label)}</option>`
+          )
+          .join('')}
+      </select>
+    `;
+  }
+
+  return `
+    <input
+      name="${field.name}"
+      type="${field.type}"
+      step="${field.type === 'number' ? 'any' : ''}"
+      ${field.required ? 'required' : ''}
+      placeholder="${escapeHtml(field.placeholder)}"
+      style="padding:10px;border:1px solid #9ca3af;border-radius:8px;"
+    />
+  `;
+}
+
 function renderShell() {
   const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
   const displayName = state.profile?.full_name || state.session?.user?.email || 'Usuario';
@@ -463,10 +533,7 @@ function renderShell() {
   const animalsKpi = state.kpis.animalsCount ?? '—';
   const milkKpi =
     state.kpis.milkLiters === null ? '—' : `${state.kpis.milkLiters.toFixed(1)} L`;
-  const financeKpi =
-    state.kpis.financeBalanceUsd === null
-      ? '—'
-      : `$${state.kpis.financeBalanceUsd.toFixed(2)}`;
+  const financeKpi = formatUsd(state.kpis.financeBalanceUsd);
 
   appEl.innerHTML = `
     <section style="max-width:1120px;margin:24px auto;padding:20px;background:#ffffff;border:1px solid #d1d5db;border-radius:12px;">
@@ -535,14 +602,7 @@ function renderShell() {
             (f) => `
           <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
             ${escapeHtml(f.label)}
-            <input
-              name="${f.name}"
-              type="${f.type}"
-              step="${f.type === 'number' ? 'any' : ''}"
-              ${f.required ? 'required' : ''}
-              placeholder="${escapeHtml(f.placeholder)}"
-              style="padding:10px;border:1px solid #9ca3af;border-radius:8px;"
-            />
+            ${renderFieldInput(f)}
           </label>
         `
           )
@@ -623,6 +683,11 @@ function renderShell() {
       const isNumber = formEl.querySelector(`[name="${key}"]`)?.getAttribute('type') === 'number';
       const numeric = Number(trimmed);
       payload[key] = isNumber && !Number.isNaN(numeric) ? numeric : trimmed;
+    }
+
+    if (currentModule.table === 'animals') {
+      payload.sex = normalizeSex(payload.sex);
+      payload.code = payload.code || payload.tag_code;
     }
 
     const feedbackEl = document.getElementById('module-feedback');
