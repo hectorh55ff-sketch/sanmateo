@@ -4,7 +4,19 @@ import {
   getPendingOperations,
   syncOfflineQueue
 } from './core/offlineQueue.js';
+import {
+  buildPermissionActor,
+  canPerform,
+  getModuleReadPermission,
+  getModuleWritePermission
+} from './core/permissions.js';
 import { createAdminController } from './modules/admin.js';
+import {
+  getAnimalProfile,
+  recordWeaning,
+  setAnimalStatus
+} from './modules/herd/herdService.js';
+import { renderAnimalDrawer } from './modules/herd/herdView.js';
 
 const HEALTH_EVENT_TYPES = [
   { value: 'visita_vet', label: 'Visita veterinaria' },
@@ -19,9 +31,10 @@ const MODULES = [
     id: 'herd',
     label: 'Rebaño',
     table: 'animals',
-    searchKeys: ['code', 'name', 'category', 'sex', 'breed'],
+    searchKeys: ['code', 'name', 'category', 'sex', 'status', 'reproductive_status'],
     fields: [
       { name: 'code', label: 'Código / Chapa', type: 'text', required: true, placeholder: 'SM-001' },
+      { name: 'name', label: 'Nombre', type: 'text', required: false, placeholder: 'Lucero' },
       {
         name: 'sex',
         label: 'Sexo',
@@ -32,7 +45,8 @@ const MODULES = [
           { value: 'M', label: 'Macho (M)' }
         ]
       },
-      { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Vaca / Novilla / Maute' }
+      { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Vaca / Novilla / Maute' },
+      { name: 'birth_date', label: 'Fecha nacimiento', type: 'date', required: false }
     ]
   },
   {
@@ -145,6 +159,9 @@ const state = {
   rowsByTable: {},
   tableErrors: {},
   animalsOptions: [],
+  selectedAnimalProfile: null,
+  selectedAnimalTab: 'logbook',
+  loadingAnimalProfile: false,
   kpis: {
     animalsCount: null,
     milkLiters: null,
@@ -182,6 +199,17 @@ const adminController = createAdminController({
     }
   }
 });
+
+function getActor() {
+  return buildPermissionActor(state.session, state.profile);
+}
+
+function can(permission, extra = {}) {
+  return canPerform(getActor(), permission, {
+    isOnline: navigator.onLine,
+    ...extra
+  });
+}
 
 function todayIsoDate() {
   return new Date().toISOString().slice(0, 10);
@@ -248,7 +276,25 @@ function normalizePayloadForTable(table, payload, userId) {
   if (table === 'animals') {
     return {
       ...clean,
+      code: clean.code ? String(clean.code).trim().toUpperCase() : clean.code,
       sex: normalizeSex(clean.sex),
+      status: clean.status || 'activo',
+      reproductive_status: clean.reproductive_status || 'vacia',
+      birth_date: clean.birth_date || null,
+      client_id: clean.client_id || crypto.randomUUID(),
+      created_by: clean.created_by ?? userId ?? null,
+      created_at: clean.created_at || new Date().toISOString()
+    };
+  }
+
+  if (table === 'animal_weanings') {
+    const allowedPriceTypes = new Set(['sold', 'estimated_market', 'internal_transfer']);
+    const priceType = String(clean.price_type || 'estimated_market').trim();
+    return {
+      ...clean,
+      weaning_date: clean.weaning_date || todayIsoDate(),
+      price_type: allowedPriceTypes.has(priceType) ? priceType : 'estimated_market',
+      client_id: clean.client_id || crypto.randomUUID(),
       created_by: clean.created_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
     };
@@ -296,8 +342,13 @@ function deleteOfflineDatabase(dbName = 'sanmateo_offline_db') {
 }
 
 function getVisibleModules() {
-  const isAdmin = state.profile?.role_id === 'admin';
-  return MODULES.filter((m) => !m.adminOnly || isAdmin);
+  const actor = getActor();
+  const isAdmin = actor?.role_id === 'admin';
+  return MODULES.filter((m) => {
+    if (m.adminOnly) return isAdmin;
+    const readPerm = getModuleReadPermission(m.id);
+    return !readPerm || canPerform(actor, readPerm, { isOnline: navigator.onLine });
+  });
 }
 
 function setNetworkBadge() {
@@ -329,7 +380,7 @@ async function loadProfile(userId) {
   try {
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, full_name, role_id, is_active')
+      .select('id, full_name, role_id, is_active, custom_permissions')
       .eq('id', userId)
       .maybeSingle();
 
@@ -358,7 +409,7 @@ async function fetchTableRows(table) {
 
 async function loadDashboardData(activeTable, { skipRender = false } = {}) {
   state.loadingData = true;
-  if (!skipRender) renderShell();
+  if (!skipRender) await renderShell();
 
   try {
     if (navigator.onLine) {
@@ -511,6 +562,23 @@ async function syncPendingQueue() {
   }
 }
 
+async function openAnimalProfile(animalId, tab = 'logbook') {
+  if (!animalId) return;
+  state.loadingAnimalProfile = true;
+  state.selectedAnimalTab = tab;
+  await renderShell();
+
+  try {
+    state.selectedAnimalProfile = await getAnimalProfile(supabase, animalId);
+  } catch (err) {
+    state.lastSyncMessage = `No se pudo cargar la bitácora: ${err?.message || err}`;
+    state.selectedAnimalProfile = null;
+  } finally {
+    state.loadingAnimalProfile = false;
+    await renderShell();
+  }
+}
+
 function renderLogin(errorMsg = '') {
   appEl.innerHTML = `
     <section
@@ -633,11 +701,12 @@ function renderTable(currentModule, rows) {
     `;
   }
 
+  const isHerd = currentModule.id === 'herd';
   const preferredCols = ['_sync_status', ...currentModule.fields.map((f) => f.name), 'created_at'];
   const extraKeys = Object.keys(rows[0]).filter(
     (k) => !preferredCols.includes(k) && k !== 'created_by' && k !== 'recorded_by' && k !== 'id'
   );
-  const columns = [...preferredCols, ...extraKeys.slice(0, 3)];
+  const columns = [...preferredCols, ...extraKeys.slice(0, 2)];
 
   return `
     <div style="overflow-x:auto;border:1px solid #e5e7eb;border-radius:10px;">
@@ -652,12 +721,14 @@ function renderTable(currentModule, rows) {
                   )}</th>`
               )
               .join('')}
+            ${isHerd ? '<th style="padding:10px 12px;border-bottom:1px solid #e5e7eb;color:#111827;">Bitácora</th>' : ''}
           </tr>
         </thead>
         <tbody>
           ${rows
             .map((row) => {
               const isPending = row._sync_status === 'Pendiente sync';
+              const canOpenProfile = isHerd && !isPending && Boolean(row.id);
               return `
                 <tr style="background:${isPending ? '#fffbeb' : '#ffffff'};">
                   ${columns
@@ -677,6 +748,17 @@ function renderTable(currentModule, rows) {
                       return `<td style="padding:9px 12px;border-bottom:1px solid #f3f4f6;color:#374151;">${escapeHtml(formatted)}</td>`;
                     })
                     .join('')}
+                  ${
+                    isHerd
+                      ? `<td style="padding:9px 12px;border-bottom:1px solid #f3f4f6;white-space:nowrap;">
+                          ${
+                            canOpenProfile
+                              ? `<button type="button" data-open-animal="${escapeHtml(row.id)}" style="padding:5px 10px;border:1px solid #166534;border-radius:6px;background:#fff;color:#166534;font-weight:600;cursor:pointer;">Ver bitácora</button>`
+                              : '<span style="color:#9ca3af;font-size:12px;">Pendiente sync</span>'
+                          }
+                        </td>`
+                      : ''
+                  }
                 </tr>
               `;
             })
@@ -758,6 +840,9 @@ async function renderShell() {
   const isAdminModule = currentModule.id === 'admin';
   const rows = isAdminModule ? [] : buildCombinedRows(currentModule);
 
+  const writePerm = getModuleWritePermission(currentModule.id);
+  const canWriteCurrent = !writePerm || can(writePerm);
+
   const animalsKpi = state.kpis.animalsCount ?? '—';
   const milkKpi =
     state.kpis.milkLiters === null ? '—' : `${state.kpis.milkLiters.toFixed(1)} L`;
@@ -765,6 +850,18 @@ async function renderShell() {
   const tableSubtitle = currentModule.table
     ? `Tabla: public.${escapeHtml(currentModule.table)}`
     : 'Control centralizado';
+
+  const herdDrawerHtml =
+    currentModule.id === 'herd'
+      ? state.loadingAnimalProfile
+        ? '<p style="margin-top:14px;color:#4b5563;">Cargando bitácora del animal...</p>'
+        : state.selectedAnimalProfile
+          ? renderAnimalDrawer(state.selectedAnimalProfile, {
+              activeTab: state.selectedAnimalTab,
+              canWrite: can('herd.write')
+            })
+          : ''
+      : '';
 
   appEl.innerHTML = `
     <section style="max-width:1120px;margin:24px auto;padding:20px;background:#ffffff;border:1px solid #d1d5db;border-radius:12px;">
@@ -835,25 +932,31 @@ async function renderShell() {
         isAdminModule
           ? `<div id="admin-mount"></div>`
           : `
-            <form id="module-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;margin-bottom:16px;">
-              ${currentModule.fields
-                .map(
-                  (f) => `
-                <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-                  ${escapeHtml(f.label)}
-                  ${renderFieldInput(f)}
-                </label>
-              `
-                )
-                .join('')}
-              <button
-                id="save-record-btn"
-                type="submit"
-                style="padding:11px 16px;background:#ca8a04;color:#111827;border:none;border-radius:8px;font-weight:700;cursor:pointer;"
-              >
-                Guardar registro
-              </button>
-            </form>
+            ${
+              canWriteCurrent
+                ? `
+                  <form id="module-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;margin-bottom:16px;">
+                    ${currentModule.fields
+                      .map(
+                        (f) => `
+                      <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+                        ${escapeHtml(f.label)}
+                        ${renderFieldInput(f)}
+                      </label>
+                    `
+                      )
+                      .join('')}
+                    <button
+                      id="save-record-btn"
+                      type="submit"
+                      style="padding:11px 16px;background:#ca8a04;color:#111827;border:none;border-radius:8px;font-weight:700;cursor:pointer;"
+                    >
+                      Guardar registro
+                    </button>
+                  </form>
+                `
+                : `<div style="padding:10px 12px;margin-bottom:14px;background:#f3f4f6;color:#4b5563;border-radius:8px;font-size:13px;">Modo lectura para tu rol en <strong>${escapeHtml(currentModule.label)}</strong>.</div>`
+            }
 
             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
               <strong style="color:#111827;">Registros (${rows.length})</strong>
@@ -867,6 +970,7 @@ async function renderShell() {
             </div>
 
             ${renderTable(currentModule, rows)}
+            ${herdDrawerHtml}
           `
       }
     </section>
@@ -875,6 +979,7 @@ async function renderShell() {
   document.querySelectorAll('[data-module]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.activeModule = btn.getAttribute('data-module') || 'herd';
+      state.selectedAnimalProfile = null;
       state.lastSyncMessage = '';
       const nextMod = getVisibleModules().find((m) => m.id === state.activeModule) || MODULES[0];
       if (nextMod.id === 'admin') {
@@ -893,12 +998,16 @@ async function renderShell() {
       return;
     }
     await loadDashboardData(currentModule.table);
+    if (state.selectedAnimalProfile?.animal?.id) {
+      await openAnimalProfile(state.selectedAnimalProfile.animal.id, state.selectedAnimalTab);
+    }
   });
 
   document.getElementById('logout-btn')?.addEventListener('click', async () => {
     await supabase.auth.signOut();
     state.session = null;
     state.profile = null;
+    state.selectedAnimalProfile = null;
     renderLogin();
   });
 
@@ -911,6 +1020,78 @@ async function renderShell() {
     return;
   }
 
+  document.querySelectorAll('[data-open-animal]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const animalId = btn.getAttribute('data-open-animal');
+      await openAnimalProfile(animalId, 'logbook');
+    });
+  });
+
+  document.getElementById('close-herd-drawer')?.addEventListener('click', async () => {
+    state.selectedAnimalProfile = null;
+    await renderShell();
+  });
+
+  document.querySelectorAll('[data-herd-tab]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      state.selectedAnimalTab = btn.getAttribute('data-herd-tab') || 'logbook';
+      await renderShell();
+    });
+  });
+
+  document.getElementById('weaning-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!can('herd.write')) {
+      state.lastSyncMessage = 'No tienes permiso para registrar destetes.';
+      await renderShell();
+      return;
+    }
+    const animalId = state.selectedAnimalProfile?.animal?.id;
+    if (!animalId) return;
+
+    const fd = new FormData(e.currentTarget);
+    try {
+      await recordWeaning(supabase, {
+        animalId,
+        weaningDate: String(fd.get('weaning_date') || todayIsoDate()),
+        weaningAgeDays: fd.get('weaning_age_days') || null,
+        weaningWeightKg: fd.get('weaning_weight_kg') || null,
+        priceUsd: fd.get('price_usd') || null,
+        priceType: String(fd.get('price_type') || 'estimated_market'),
+        actorId: state.session?.user?.id || null,
+        channel: 'web',
+        isOnline: navigator.onLine
+      });
+      await refreshPendingCount();
+      state.lastSyncMessage = navigator.onLine
+        ? 'Destete guardado en Supabase.'
+        : 'Destete guardado en cola offline.';
+      await openAnimalProfile(animalId, 'weaning');
+    } catch (err) {
+      state.lastSyncMessage = `Error al guardar destete: ${err?.message || err}`;
+      await renderShell();
+    }
+  });
+
+  document.querySelectorAll('[data-animal-status]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!can('herd.write')) return;
+      const animalId = state.selectedAnimalProfile?.animal?.id;
+      const nextStatus = btn.getAttribute('data-animal-status');
+      if (!animalId || !nextStatus) return;
+
+      await setAnimalStatus(supabase, {
+        animalId,
+        status: nextStatus,
+        actorId: state.session?.user?.id || null,
+        isOnline: navigator.onLine
+      });
+      await refreshPendingCount();
+      await loadDashboardData('animals', { skipRender: true });
+      await openAnimalProfile(animalId, state.selectedAnimalTab);
+    });
+  });
+
   document.getElementById('table-search')?.addEventListener('input', (e) => {
     state.searchQuery = e.target.value || '';
     renderShell();
@@ -918,6 +1099,12 @@ async function renderShell() {
 
   document.getElementById('module-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!canWriteCurrent) {
+      state.lastSyncMessage = 'No tienes permiso para guardar registros en este módulo.';
+      await renderShell();
+      return;
+    }
+
     const formEl = e.currentTarget;
     const formData = new FormData(formEl);
     const rawPayload = {};
@@ -1001,6 +1188,7 @@ async function initApp() {
     state.session = session;
     if (!session) {
       state.profile = null;
+      state.selectedAnimalProfile = null;
       renderLogin();
       return;
     }
