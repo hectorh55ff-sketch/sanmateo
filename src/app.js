@@ -203,6 +203,8 @@ const state = {
   selectedAnimalProfile: null,
   selectedAnimalTab: 'logbook',
   loadingAnimalProfile: false,
+  editingAnimal: false,
+  lightboxPhoto: null,
   kpis: {
     animalsCount: null,
     milkLiters: null,
@@ -434,12 +436,16 @@ function normalizePayloadForTable(table, payload, userId) {
 
   if (table === 'animals') {
     const birthWeight =
-      clean.birth_weight_kg !== undefined && clean.birth_weight_kg !== ''
+      clean.birth_weight_kg !== undefined && clean.birth_weight_kg !== '' && clean.birth_weight_kg !== null
         ? Number(clean.birth_weight_kg)
+        : null;
+    const lastWeight =
+      clean.last_weight_kg !== undefined && clean.last_weight_kg !== '' && clean.last_weight_kg !== null
+        ? Number(clean.last_weight_kg)
         : null;
     const originType = clean.origin_type === 'purchased' ? 'purchased' : 'born_on_farm';
     const priceUsd =
-      clean.acquisition_price_usd !== undefined && clean.acquisition_price_usd !== ''
+      clean.acquisition_price_usd !== undefined && clean.acquisition_price_usd !== '' && clean.acquisition_price_usd !== null
         ? Number(clean.acquisition_price_usd)
         : null;
 
@@ -454,9 +460,16 @@ function normalizePayloadForTable(table, payload, userId) {
       birth_date: clean.birth_date || null,
       birth_weight_kg: Number.isFinite(birthWeight) ? birthWeight : null,
       last_weight_kg:
-        clean.last_weight_kg ?? (Number.isFinite(birthWeight) ? birthWeight : null),
+        Number.isFinite(lastWeight)
+          ? lastWeight
+          : Number.isFinite(birthWeight)
+            ? birthWeight
+            : null,
       last_weight_at:
-        clean.last_weight_at ?? (Number.isFinite(birthWeight) ? new Date().toISOString() : null),
+        clean.last_weight_at ??
+        (Number.isFinite(lastWeight) || Number.isFinite(birthWeight)
+          ? new Date().toISOString()
+          : null),
       origin_type: originType,
       acquisition_price_usd:
         originType === 'purchased' && Number.isFinite(priceUsd) ? priceUsd : null,
@@ -756,6 +769,7 @@ async function openAnimalProfile(animalId, tab = 'logbook') {
   if (!animalId) return;
   state.loadingAnimalProfile = true;
   state.selectedAnimalTab = tab;
+  state.editingAnimal = false;
   await renderShell();
 
   try {
@@ -767,6 +781,34 @@ async function openAnimalProfile(animalId, tab = 'logbook') {
     state.loadingAnimalProfile = false;
     await renderShell();
   }
+}
+
+function renderLightboxModal() {
+  if (!state.lightboxPhoto?.url) return '';
+  return `
+    <div
+      id="photo-lightbox"
+      style="position:fixed;inset:0;background:rgba(15,23,42,0.84);z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:16px;"
+    >
+      <div style="max-width:92vw;max-height:90vh;display:flex;flex-direction:column;gap:10px;align-items:center;">
+        <img
+          src="${escapeHtml(state.lightboxPhoto.url)}"
+          alt="${escapeHtml(state.lightboxPhoto.caption || 'Foto del animal')}"
+          style="max-width:92vw;max-height:78vh;object-fit:contain;border-radius:10px;background:#000;box-shadow:0 20px 50px rgba(0,0,0,0.5);"
+        />
+        <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:center;color:#f8fafc;font-size:13px;">
+          <span>${escapeHtml(state.lightboxPhoto.caption || '')}</span>
+          <button
+            id="close-lightbox-btn"
+            type="button"
+            style="padding:6px 14px;border:none;border-radius:8px;background:#ffffff;color:#0f172a;font-weight:700;cursor:pointer;"
+          >
+            Cerrar
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function renderLogin(errorMsg = '') {
@@ -912,6 +954,7 @@ function renderTable(currentModule, rows) {
                 const canOpenProfile = !isPending && Boolean(row.id);
                 const origin = row.origin_type === 'purchased' ? 'Compra' : 'Nacimiento';
                 const weight = row.last_weight_kg ?? row.birth_weight_kg;
+                const caption = `${row.code || ''}${row.name ? ` · ${row.name}` : ''}`;
                 return `
                   <tr style="background:${isPending ? '#fffbeb' : '#ffffff'};">
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;white-space:nowrap;">
@@ -923,7 +966,14 @@ function renderTable(currentModule, rows) {
                       <div style="display:flex;align-items:center;gap:8px;">
                         ${
                           row.current_photo_url
-                            ? `<img src="${escapeHtml(row.current_photo_url)}" alt="${escapeHtml(row.code || 'Animal')}" style="width:34px;height:34px;object-fit:cover;border-radius:6px;border:1px solid #d1d5db;flex-shrink:0;" />`
+                            ? `<img
+                                src="${escapeHtml(row.current_photo_url)}"
+                                alt="${escapeHtml(row.code || 'Animal')}"
+                                data-lightbox-url="${escapeHtml(row.current_photo_url)}"
+                                data-lightbox-caption="${escapeHtml(caption)}"
+                                title="Clic para ver en grande"
+                                style="width:34px;height:34px;object-fit:cover;border-radius:6px;border:1px solid #d1d5db;flex-shrink:0;cursor:zoom-in;"
+                              />`
                             : ''
                         }
                         <div>
@@ -1198,7 +1248,10 @@ async function renderShell() {
         : state.selectedAnimalProfile
           ? renderAnimalDrawer(state.selectedAnimalProfile, {
               activeTab: state.selectedAnimalTab,
-              canWrite: can('herd.write')
+              canWrite: can('herd.write'),
+              isEditing: state.editingAnimal,
+              categories: state.categories,
+              animalsOptions: state.animalsOptions
             })
           : ''
       : '';
@@ -1323,12 +1376,33 @@ async function renderShell() {
           `
       }
     </section>
+
+    ${renderLightboxModal()}
   `;
+
+  document.querySelectorAll('[data-lightbox-url]').forEach((img) => {
+    img.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      state.lightboxPhoto = {
+        url: img.getAttribute('data-lightbox-url') || '',
+        caption: img.getAttribute('data-lightbox-caption') || ''
+      };
+      await renderShell();
+    });
+  });
+
+  document.getElementById('photo-lightbox')?.addEventListener('click', async (e) => {
+    if (e.target.id === 'photo-lightbox' || e.target.id === 'close-lightbox-btn') {
+      state.lightboxPhoto = null;
+      await renderShell();
+    }
+  });
 
   document.querySelectorAll('[data-module]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.activeModule = btn.getAttribute('data-module') || 'herd';
       state.selectedAnimalProfile = null;
+      state.editingAnimal = false;
       state.lastSyncMessage = '';
       const nextMod = getVisibleModules().find((m) => m.id === state.activeModule) || MODULES[0];
       if (nextMod.id === 'admin') {
@@ -1358,6 +1432,8 @@ async function renderShell() {
     state.session = null;
     state.profile = null;
     state.selectedAnimalProfile = null;
+    state.editingAnimal = false;
+    state.lightboxPhoto = null;
     renderLogin();
   });
 
@@ -1410,8 +1486,96 @@ async function renderShell() {
     });
   });
 
+  document.querySelector('[data-edit-animal]')?.addEventListener('click', async () => {
+    state.editingAnimal = !state.editingAnimal;
+    await renderShell();
+  });
+
+  document.getElementById('edit-animal-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!can('herd.write')) {
+      state.lastSyncMessage = 'No tienes permiso para editar animales.';
+      await renderShell();
+      return;
+    }
+    const animalId = state.selectedAnimalProfile?.animal?.id;
+    if (!animalId) return;
+
+    const fd = new FormData(e.currentTarget);
+    const photoFile = fd.get('photo_file');
+    const hasNewPhoto = photoFile instanceof File && photoFile.size > 0;
+
+    const raw = {};
+    for (const [k, v] of fd.entries()) {
+      if (k === 'photo_file') continue;
+      const trimmed = String(v).trim();
+      if (trimmed === '') {
+        raw[k] = null;
+      } else if (['birth_weight_kg', 'last_weight_kg', 'acquisition_price_usd'].includes(k)) {
+        const num = Number(trimmed);
+        raw[k] = Number.isFinite(num) ? num : null;
+      } else {
+        raw[k] = trimmed;
+      }
+    }
+
+    const patch = normalizePayloadForTable(
+      'animals',
+      { ...raw, id: animalId },
+      state.session?.user?.id || null
+    );
+    delete patch.created_at;
+    delete patch.created_by;
+    delete patch.client_id;
+    delete patch.id;
+
+    if (!navigator.onLine) {
+      await enqueueOperation({
+        module: 'herd',
+        table: 'animals',
+        action: 'update',
+        payload: { id: animalId, ...patch }
+      });
+      await refreshPendingCount();
+      state.editingAnimal = false;
+      state.lastSyncMessage = hasNewPhoto
+        ? 'Cambios en cola offline. Sube la foto nueva al reconectar.'
+        : 'Cambios guardados en cola offline.';
+      await renderShell();
+      return;
+    }
+
+    try {
+      const { error } = await supabase.from('animals').update(patch).eq('id', animalId);
+      if (error) throw new Error(error.message);
+
+      let photoWarning = '';
+      if (hasNewPhoto) {
+        try {
+          await uploadAnimalPhoto(supabase, {
+            animalId,
+            file: photoFile,
+            note: 'Foto actualizada desde ficha',
+            actorId: state.session?.user?.id || null
+          });
+        } catch (photoErr) {
+          photoWarning = ` (foto no subida: ${photoErr?.message || photoErr})`;
+        }
+      }
+
+      state.editingAnimal = false;
+      state.lastSyncMessage = `Animal actualizado.${photoWarning}`;
+      await loadDashboardData('animals', { skipRender: true });
+      await openAnimalProfile(animalId, state.selectedAnimalTab);
+    } catch (err) {
+      state.lastSyncMessage = `Error al actualizar: ${err?.message || err}`;
+      await renderShell();
+    }
+  });
+
   document.getElementById('close-herd-drawer')?.addEventListener('click', async () => {
     state.selectedAnimalProfile = null;
+    state.editingAnimal = false;
     await renderShell();
   });
 
@@ -1594,6 +1758,13 @@ async function initApp() {
   await loadCategories();
   await refreshPendingCount();
 
+  window.addEventListener('keydown', async (e) => {
+    if (e.key === 'Escape' && state.lightboxPhoto) {
+      state.lightboxPhoto = null;
+      if (state.session) await renderShell();
+    }
+  });
+
   window.addEventListener('online', async () => {
     setNetworkBadge();
     await refreshPendingCount();
@@ -1617,6 +1788,8 @@ async function initApp() {
     if (!session) {
       state.profile = null;
       state.selectedAnimalProfile = null;
+      state.editingAnimal = false;
+      state.lightboxPhoto = null;
       renderLogin();
       return;
     }
