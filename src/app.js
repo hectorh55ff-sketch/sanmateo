@@ -26,6 +26,16 @@ const HEALTH_EVENT_TYPES = [
   { value: 'servicio', label: 'Servicio / Reproducción' }
 ];
 
+const DEFAULT_CATEGORIES = [
+  'Vaca en ordeño',
+  'Novilla',
+  'Maute',
+  'Cría / Becerro',
+  'Toro'
+];
+
+const CATEGORIES_STORAGE_KEY = 'sanmateo_animal_categories_v1';
+
 const MODULES = [
   {
     id: 'herd',
@@ -55,7 +65,7 @@ const MODULES = [
           { value: 'M', label: 'Macho (M)' }
         ]
       },
-      { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Vaca en ordeño / Cría' },
+      { name: 'category', label: 'Categoría', type: 'select-categories', required: true },
       { name: 'breed', label: 'Raza', type: 'text', required: false, placeholder: 'Girolando' },
       {
         name: 'reproductive_status',
@@ -73,8 +83,8 @@ const MODULES = [
       { name: 'birth_date', label: 'Fecha nacimiento', type: 'date', required: false },
       { name: 'birth_weight_kg', label: 'Peso nac. / inicial (kg)', type: 'number', required: false, placeholder: '35' },
       { name: 'acquisition_price_usd', label: 'Precio compra USD (si aplica)', type: 'number', required: false, placeholder: '0' },
-      { name: 'dam_id', label: 'Madre (Genealogía)', type: 'select-animals', required: false },
-      { name: 'sire_id', label: 'Padre (Genealogía)', type: 'select-animals', required: false }
+      { name: 'dam_id', label: 'Madre (Arete / Genealogía)', type: 'search-animals', required: false, placeholder: 'Escribe arete o nombre...' },
+      { name: 'sire_id', label: 'Padre (Arete / Genealogía)', type: 'search-animals', required: false, placeholder: 'Escribe arete o nombre...' }
     ]
   },
   {
@@ -187,6 +197,7 @@ const state = {
   rowsByTable: {},
   tableErrors: {},
   animalsOptions: [],
+  categories: loadLocalCategories(),
   selectedAnimalProfile: null,
   selectedAnimalTab: 'logbook',
   loadingAnimalProfile: false,
@@ -217,6 +228,7 @@ const adminController = createAdminController({
   },
   onRefreshAll: async (tableToLoad = 'animals') => {
     await refreshPendingCount();
+    await loadCategories();
     await loadDashboardData(tableToLoad, { skipRender: true });
   },
   onClearOfflineDb: async () => {
@@ -227,6 +239,122 @@ const adminController = createAdminController({
     }
   }
 });
+
+function loadLocalCategories() {
+  try {
+    const raw = localStorage.getItem(CATEGORIES_STORAGE_KEY);
+    if (!raw) return [...DEFAULT_CATEGORIES];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length ? parsed : [...DEFAULT_CATEGORIES];
+  } catch {
+    return [...DEFAULT_CATEGORIES];
+  }
+}
+
+function saveLocalCategories(list) {
+  try {
+    localStorage.setItem(CATEGORIES_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // Ignorar errores de almacenamiento local
+  }
+}
+
+async function loadCategories() {
+  const local = loadLocalCategories();
+  state.categories = local;
+
+  if (!navigator.onLine) return local;
+
+  try {
+    const { data, error } = await supabase
+      .from('animal_categories')
+      .select('id, name, sort_order')
+      .order('sort_order', { ascending: true })
+      .order('name', { ascending: true });
+
+    if (!error && Array.isArray(data) && data.length > 0) {
+      const names = data.map((r) => String(r.name || '').trim()).filter(Boolean);
+      state.categories = names;
+      saveLocalCategories(names);
+    }
+  } catch {
+    // Si la tabla aún no existe, conserva categorías locales
+  }
+  return state.categories;
+}
+
+async function addCategory(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return;
+  if (!state.categories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+    state.categories = [...state.categories, clean];
+    saveLocalCategories(state.categories);
+  }
+  if (navigator.onLine) {
+    try {
+      await supabase.from('animal_categories').upsert(
+        { name: clean, sort_order: state.categories.length },
+        { onConflict: 'name' }
+      );
+    } catch {
+      // Respaldo local ya guardado
+    }
+  }
+}
+
+async function renameCategory(oldName, newName) {
+  const cleanNew = String(newName || '').trim();
+  if (!oldName || !cleanNew) return;
+  state.categories = state.categories.map((c) => (c === oldName ? cleanNew : c));
+  saveLocalCategories(state.categories);
+  if (navigator.onLine) {
+    try {
+      await supabase
+        .from('animal_categories')
+        .update({ name: cleanNew })
+        .eq('name', oldName);
+    } catch {
+      // Respaldo local ya guardado
+    }
+  }
+}
+
+async function deleteCategory(name) {
+  if (!name) return;
+  state.categories = state.categories.filter((c) => c !== name);
+  saveLocalCategories(state.categories);
+  if (navigator.onLine) {
+    try {
+      await supabase.from('animal_categories').delete().eq('name', name);
+    } catch {
+      // Respaldo local ya guardado
+    }
+  }
+}
+
+function resolveAnimalIdFromInput(rawValue) {
+  const val = String(rawValue || '').trim();
+  if (!val) return null;
+
+  const byId = state.animalsOptions.find((o) => String(o.id) === val);
+  if (byId) return byId.id;
+
+  const lower = val.toLowerCase();
+  const byCode = state.animalsOptions.find(
+    (o) => String(o.code || '').toLowerCase() === lower
+  );
+  if (byCode) return byCode.id;
+
+  const byLabel = state.animalsOptions.find(
+    (o) => String(o.label || '').toLowerCase() === lower
+  );
+  if (byLabel) return byLabel.id;
+
+  const byPrefix = state.animalsOptions.find((o) =>
+    lower.startsWith(`${String(o.code || '').toLowerCase()} `)
+  );
+  return byPrefix ? byPrefix.id : null;
+}
 
 function getActor() {
   return buildPermissionActor(state.session, state.profile);
@@ -329,8 +457,8 @@ function normalizePayloadForTable(table, payload, userId) {
       origin_type: originType,
       acquisition_price_usd:
         originType === 'purchased' && Number.isFinite(priceUsd) ? priceUsd : null,
-      dam_id: clean.dam_id || null,
-      sire_id: clean.sire_id || null,
+      dam_id: resolveAnimalIdFromInput(clean.dam_id),
+      sire_id: resolveAnimalIdFromInput(clean.sire_id),
       client_id: clean.client_id || crypto.randomUUID(),
       created_by: clean.created_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
@@ -463,6 +591,7 @@ async function loadDashboardData(activeTable, { skipRender = false } = {}) {
 
   try {
     if (navigator.onLine) {
+      await loadCategories();
       const results = await Promise.allSettled([
         fetchTableRows('animals'),
         fetchTableRows('milk_records'),
@@ -483,6 +612,7 @@ async function loadDashboardData(activeTable, { skipRender = false } = {}) {
         state.kpis.animalsCount = animalsRes.value.length;
         state.animalsOptions = animalsRes.value.map((a) => ({
           id: a.id,
+          code: a.code || '',
           label: `${a.code || a.id}${a.name ? ` · ${a.name}` : ''}${a.category ? ` (${a.category})` : ''}`
         }));
       } else {
@@ -866,6 +996,36 @@ function renderTable(currentModule, rows) {
 }
 
 function renderFieldInput(field) {
+  if (field.type === 'select-categories') {
+    const cats = state.categories.length ? state.categories : DEFAULT_CATEGORIES;
+    return `
+      <select
+        name="${field.name}"
+        ${field.required ? 'required' : ''}
+        style="padding:10px;border:1px solid #9ca3af;border-radius:8px;background:#ffffff;"
+      >
+        <option value="">Selecciona una categoría...</option>
+        ${cats
+          .map((cat) => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`)
+          .join('')}
+      </select>
+    `;
+  }
+
+  if (field.type === 'search-animals') {
+    return `
+      <input
+        name="${field.name}"
+        type="text"
+        list="animals-datalist"
+        autocomplete="off"
+        ${field.required ? 'required' : ''}
+        placeholder="${escapeHtml(field.placeholder || 'Escribe el arete...')}"
+        style="padding:10px;border:1px solid #9ca3af;border-radius:8px;background:#ffffff;"
+      />
+    `;
+  }
+
   if (field.type === 'select-animals') {
     const opts = state.animalsOptions;
     return `
@@ -917,6 +1077,60 @@ function renderFieldInput(field) {
   `;
 }
 
+function renderCategoriesManager() {
+  return `
+    <section style="margin-top:20px;padding:16px;border:1px solid #d1d5db;border-radius:10px;background:#f9fafb;">
+      <h3 style="margin:0 0 8px;color:#14532d;">Categorías de animales (desplegable en Rebaño)</h3>
+      <form id="add-category-form" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+        <input
+          id="new-category-name"
+          type="text"
+          required
+          placeholder="Nueva categoría (ej. Vacona, Maute levante)"
+          style="flex:1;min-width:220px;padding:9px 12px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
+        />
+        <button
+          type="submit"
+          style="padding:9px 14px;background:#166534;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;"
+        >
+          Agregar categoría
+        </button>
+      </form>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${state.categories
+          .map(
+            (cat, idx) => `
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#fff;padding:8px 10px;border:1px solid #e5e7eb;border-radius:8px;">
+            <input
+              type="text"
+              data-category-input="${idx}"
+              value="${escapeHtml(cat)}"
+              style="flex:1;min-width:180px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;"
+            />
+            <button
+              type="button"
+              data-save-category="${escapeHtml(cat)}"
+              data-category-idx="${idx}"
+              style="padding:6px 10px;background:#ca8a04;color:#111827;border:none;border-radius:6px;font-weight:600;cursor:pointer;"
+            >
+              Guardar
+            </button>
+            <button
+              type="button"
+              data-delete-category="${escapeHtml(cat)}"
+              style="padding:6px 10px;background:#fee2e2;color:#991b1b;border:1px solid #fecaca;border-radius:6px;font-weight:600;cursor:pointer;"
+            >
+              Quitar
+            </button>
+          </div>
+        `
+          )
+          .join('')}
+      </div>
+    </section>
+  `;
+}
+
 function resetModuleFormDefaults(formEl) {
   formEl.reset();
   const dateInput = formEl.querySelector('input[type="date"]');
@@ -960,6 +1174,15 @@ async function renderShell() {
       : '';
 
   appEl.innerHTML = `
+    <datalist id="animals-datalist">
+      ${state.animalsOptions
+        .map(
+          (opt) =>
+            `<option value="${escapeHtml(opt.code || opt.id)}" label="${escapeHtml(opt.label)}"></option>`
+        )
+        .join('')}
+    </datalist>
+
     <section style="max-width:1120px;margin:24px auto;padding:20px;background:#ffffff;border:1px solid #d1d5db;border-radius:12px;">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px;">
         <div>
@@ -1026,7 +1249,7 @@ async function renderShell() {
 
       ${
         isAdminModule
-          ? `<div id="admin-mount"></div>`
+          ? `<div id="admin-mount"></div>${renderCategoriesManager()}`
           : `
             ${
               canWriteCurrent
@@ -1089,6 +1312,7 @@ async function renderShell() {
   document.getElementById('refresh-data-btn')?.addEventListener('click', async () => {
     await refreshPendingCount();
     if (currentModule.id === 'admin') {
+      await loadCategories();
       await adminController.loadAdminData();
       await renderShell();
       return;
@@ -1113,6 +1337,39 @@ async function renderShell() {
       await adminController.loadAdminData();
       adminController.render(adminMount);
     }
+
+    document.getElementById('add-category-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('new-category-name');
+      const val = input?.value?.trim() || '';
+      if (!val) return;
+      await addCategory(val);
+      state.lastSyncMessage = `Categoría "${val}" agregada.`;
+      await renderShell();
+    });
+
+    document.querySelectorAll('[data-save-category]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const oldName = btn.getAttribute('data-save-category') || '';
+        const idx = btn.getAttribute('data-category-idx');
+        const input = document.querySelector(`[data-category-input="${idx}"]`);
+        const newName = input?.value?.trim() || '';
+        if (!newName) return;
+        await renameCategory(oldName, newName);
+        state.lastSyncMessage = `Categoría actualizada a "${newName}".`;
+        await renderShell();
+      });
+    });
+
+    document.querySelectorAll('[data-delete-category]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const name = btn.getAttribute('data-delete-category') || '';
+        await deleteCategory(name);
+        state.lastSyncMessage = `Categoría "${name}" eliminada.`;
+        await renderShell();
+      });
+    });
+
     return;
   }
 
@@ -1278,6 +1535,7 @@ async function renderShell() {
 
 async function initApp() {
   setNetworkBadge();
+  await loadCategories();
   await refreshPendingCount();
 
   window.addEventListener('online', async () => {
