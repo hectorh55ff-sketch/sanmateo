@@ -60,10 +60,42 @@ export function renderAnimalDrawer(
 
   const weaningTabCount = isWeanedOffspringView ? 0 : offspring.length + weanings.length;
 
+  const daysLeft =
+    animal.calving_days_left != null && Number.isFinite(Number(animal.calving_days_left))
+      ? Number(animal.calving_days_left)
+      : null;
+
+  const daysSuffix =
+    daysLeft === null
+      ? ''
+      : daysLeft < 0
+        ? ` · vencido +${Math.abs(daysLeft)} d`
+        : daysLeft === 0
+          ? ' · parto hoy'
+          : ` · ~${daysLeft} d`;
+
   const reproSummary =
-    animal.reproductive_status === 'prenada' && animal.pregnancy_months != null
-      ? `prenada (${animal.pregnancy_months} m)`
+    animal.reproductive_status === 'prenada'
+      ? `prenada${animal.pregnancy_months != null ? ` (${animal.pregnancy_months} m)` : ''}${daysSuffix}${animal.estimated_calving_date ? ` · est. ${animal.estimated_calving_date}` : ''}`
       : (animal.reproductive_status || '—');
+
+  const nearCalvingBannerHtml =
+    animal.reproductive_status === 'prenada' &&
+    (Number(animal.pregnancy_months) >= 7.5 || (daysLeft !== null && daysLeft <= 45))
+      ? `
+        <div style="margin-bottom:12px;padding:10px 12px;background:#fef2f2;border:1px solid #fca5a5;border-left:5px solid #dc2626;border-radius:8px;color:#991b1b;font-size:12.5px;font-weight:600;">
+          ⚠️ Próxima a parto${
+            daysLeft !== null
+              ? daysLeft < 0
+                ? ` (vencido +${Math.abs(daysLeft)} días)`
+                : daysLeft === 0
+                  ? ' (parto estimado hoy)'
+                  : ` (~${daysLeft} días restantes)`
+              : ''
+          }${animal.estimated_calving_date ? ` · Fecha est.: ${esc(animal.estimated_calving_date)}` : ''}. Priorizar lote de maternidad y revisión de ubre.
+        </div>
+      `
+      : '';
 
   const kpiCardsHtml = isWeanedOffspringView
     ? `
@@ -164,6 +196,7 @@ export function renderAnimalDrawer(
           : ''
       }
 
+      ${nearCalvingBannerHtml}
       ${kpiCardsHtml}
 
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
