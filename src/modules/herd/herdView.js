@@ -13,7 +13,8 @@ export function renderAnimalDrawer(
     canWrite = true,
     isEditing = false,
     categories = [],
-    animalsOptions = []
+    animalsOptions = [],
+    weaningDetail = null
   } = {}
 ) {
   const {
@@ -135,7 +136,11 @@ export function renderAnimalDrawer(
           .join('')}
       </div>
 
-      ${renderTabBody(activeTab, { animal, weanings, weighings, offspring, unweanedCalves, healthApplications, logbook, photos }, canWrite)}
+      ${renderTabBody(
+        activeTab,
+        { animal, weanings, weighings, offspring, unweanedCalves, healthApplications, logbook, photos, weaningDetail },
+        canWrite
+      )}
     </div>
   `;
 }
@@ -232,8 +237,100 @@ function renderEditAnimalForm(animal, categories, damCode, sireCode) {
   `;
 }
 
+function renderWeaningDetailCard(detail) {
+  if (!detail?.animal) return '';
+  const { animal, weaning = null } = detail;
+  const currentWeight = animal.last_weight_kg ?? animal.birth_weight_kg;
+
+  return `
+    <div style="margin:12px 0;padding:14px;background:#ffffff;border:1px solid #86efac;border-radius:10px;">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:10px;">
+          ${
+            animal.current_photo_url
+              ? `<img
+                  src="${esc(animal.current_photo_url)}"
+                  alt="${esc(animal.code || 'Animal')}"
+                  data-lightbox-url="${esc(animal.current_photo_url)}"
+                  data-lightbox-caption="${esc(`${animal.code || ''}${animal.name ? ` · ${animal.name}` : ''}`)}"
+                  style="width:48px;height:48px;object-fit:cover;border-radius:8px;border:1px solid #cbd5e1;cursor:zoom-in;"
+                />`
+              : ''
+          }
+          <div>
+            <div style="font-weight:700;color:#14532d;font-size:14px;">
+              Ficha actual · ${esc(animal.code || '—')} ${animal.name ? `(${esc(animal.name)})` : ''}
+            </div>
+            <div style="font-size:12px;color:#475569;">
+              ${esc(animal.category || '—')} · ${esc(animal.sex || '—')} · Estado: <strong>${esc(animal.status || 'activo')}</strong> · Reprod: ${esc(animal.reproductive_status || '—')}
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          ${
+            animal.id
+              ? `<button
+                  type="button"
+                  data-open-animal="${esc(animal.id)}"
+                  style="padding:6px 12px;border:1px solid #166534;border-radius:7px;background:#166534;color:#fff;font-size:12px;font-weight:700;cursor:pointer;"
+                >
+                  Abrir ficha completa
+                </button>`
+              : ''
+          }
+          <button
+            type="button"
+            data-close-weaning-detail
+            style="padding:6px 10px;border:1px solid #94a3b8;border-radius:7px;background:#fff;color:#334155;font-size:12px;cursor:pointer;"
+          >
+            Cerrar
+          </button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;font-size:12px;">
+        <div style="padding:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;">
+          <span style="color:#64748b;">Peso actual:</span>
+          <strong>${currentWeight != null ? `${esc(currentWeight)} kg` : '—'}</strong>
+        </div>
+        <div style="padding:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;">
+          <span style="color:#64748b;">Nacimiento:</span>
+          <strong>${esc(animal.birth_date || '—')}</strong>
+        </div>
+        <div style="padding:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;">
+          <span style="color:#64748b;">Raza:</span>
+          <strong>${esc(animal.breed || '—')}</strong>
+        </div>
+        ${
+          weaning
+            ? `
+              <div style="padding:8px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:7px;">
+                <span style="color:#166534;">Fecha destete:</span>
+                <strong>${esc(weaning.weaning_date || '—')}</strong>
+              </div>
+              <div style="padding:8px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:7px;">
+                <span style="color:#166534;">Peso / Días destete:</span>
+                <strong>${esc(weaning.weaning_weight_kg ?? '—')} kg · ${esc(weaning.weaning_age_days ?? '—')} d</strong>
+              </div>
+              <div style="padding:8px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:7px;">
+                <span style="color:#166534;">Valor / Tipo:</span>
+                <strong>${weaning.price_usd != null ? `$${esc(Number(weaning.price_usd).toFixed(2))}` : 'sin precio'} (${esc(weaning.price_type || '—')})</strong>
+              </div>
+            `
+            : ''
+        }
+      </div>
+      ${
+        weaning?.notes
+          ? `<div style="margin-top:8px;font-size:12px;color:#334155;"><strong>Notas destete:</strong> ${esc(weaning.notes)}</div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
 function renderTabBody(tab, data, canWrite) {
-  const { animal, weanings, weighings, offspring, unweanedCalves, healthApplications, logbook, photos } = data;
+  const { animal, weanings, weighings, offspring, unweanedCalves, healthApplications, logbook, photos, weaningDetail } = data;
 
   if (tab === 'photos') {
     const rawPhotos = Array.isArray(photos) ? photos : [];
@@ -427,13 +524,22 @@ function renderTabBody(tab, data, canWrite) {
           : ''
       }
 
+      ${renderWeaningDetailCard(weaningDetail)}
+
       <div style="margin-bottom:12px;">
         <strong>Destetes registrados (${weanings.length}):</strong>
         ${
           weanings.length
-            ? `<ul style="margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px;">${weanings
+            ? `<ul style="margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">${weanings
                 .map(
-                  (w) => `<li>${w.calf_code ? `<strong>[${esc(w.calf_code)}]</strong> · ` : ''}<strong>${esc(w.weaning_date)}</strong> · ${esc(w.weaning_age_days ?? '—')} días · ${esc(w.weaning_weight_kg ?? '—')} kg · ${w.price_usd != null ? `$${esc(Number(w.price_usd).toFixed(2))}` : 'sin precio'} (${esc(w.price_type || '—')})${w.destination_lot ? ` · Destino: ${esc(w.destination_lot)}` : ''}${w.notes ? ` · <em>${esc(w.notes)}</em>` : ''}</li>`
+                  (w) => `<li style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                    <span>${w.calf_code ? `<strong>[${esc(w.calf_code)}]</strong> · ` : ''}<strong>${esc(w.weaning_date)}</strong> · ${esc(w.weaning_age_days ?? '—')} días · ${esc(w.weaning_weight_kg ?? '—')} kg · ${w.price_usd != null ? `$${esc(Number(w.price_usd).toFixed(2))}` : 'sin precio'} (${esc(w.price_type || '—')})${w.destination_lot ? ` · Destino: ${esc(w.destination_lot)}` : ''}${w.notes ? ` · <em>${esc(w.notes)}</em>` : ''}</span>
+                    ${
+                      w.animal_id
+                        ? `<button type="button" data-view-weaning-animal="${esc(w.animal_id)}" data-weaning-id="${esc(w.id || '')}" style="padding:2px 8px;border:1px solid #166534;border-radius:6px;background:#fff;color:#166534;font-size:11px;font-weight:600;cursor:pointer;">Ver ficha</button>`
+                        : ''
+                    }
+                  </li>`
                 )
                 .join('')}</ul>`
             : '<p style="margin:4px 0 0;color:#64748b;">Sin destetes registrados.</p>'
@@ -444,12 +550,19 @@ function renderTabBody(tab, data, canWrite) {
         <strong>Crías vinculadas (${offspring.length}):</strong>
         ${
           offspring.length
-            ? `<ul style="margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px;">${offspring
+            ? `<ul style="margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">${offspring
                 .map((c) => {
                   const age = c.ageDays ?? calcAgeDays(c.birth_date);
                   const w = c.last_weight_kg ?? c.birth_weight_kg;
                   const statusLabel = c.isWeaned ? 'destetada' : (c.status || 'activo');
-                  return `<li><strong>${esc(c.code)}</strong> ${c.name ? `(${esc(c.name)})` : ''} · ${esc(c.sex || '—')} · Nac: ${esc(c.birth_date || '—')}${age != null ? ` (${age}d)` : ''} · Peso: ${w != null ? `${esc(w)} kg` : '—'} · Estado: ${esc(statusLabel)}</li>`;
+                  return `<li style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+                    <span><strong>${esc(c.code)}</strong> ${c.name ? `(${esc(c.name)})` : ''} · ${esc(c.sex || '—')} · Nac: ${esc(c.birth_date || '—')}${age != null ? ` (${age}d)` : ''} · Peso: ${w != null ? `${esc(w)} kg` : '—'} · Estado: ${esc(statusLabel)}</span>
+                    ${
+                      c.id
+                        ? `<button type="button" data-view-weaning-animal="${esc(c.id)}" style="padding:2px 8px;border:1px solid #166534;border-radius:6px;background:#fff;color:#166534;font-size:11px;font-weight:600;cursor:pointer;">Ver ficha</button>`
+                        : ''
+                    }
+                  </li>`;
                 })
                 .join('')}</ul>`
             : '<p style="margin:4px 0 0;color:#64748b;">Sin crías vinculadas.</p>'
