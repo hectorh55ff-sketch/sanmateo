@@ -1486,6 +1486,43 @@ async function renderShell() {
     });
   });
 
+  document.querySelectorAll('[data-set-profile-photo]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!can('herd.write')) return;
+      const animalId = state.selectedAnimalProfile?.animal?.id;
+      const photoUrl = btn.getAttribute('data-set-profile-photo');
+      if (!animalId || !photoUrl) return;
+
+      if (!navigator.onLine) {
+        await enqueueOperation({
+          module: 'herd',
+          table: 'animals',
+          action: 'update',
+          payload: { id: animalId, current_photo_url: photoUrl }
+        });
+        await refreshPendingCount();
+        state.lastSyncMessage = 'Cambio de foto de perfil en cola offline.';
+        await renderShell();
+        return;
+      }
+
+      const { error } = await supabase
+        .from('animals')
+        .update({ current_photo_url: photoUrl })
+        .eq('id', animalId);
+
+      if (error) {
+        state.lastSyncMessage = `No se pudo cambiar la foto de perfil: ${error.message}`;
+        await renderShell();
+        return;
+      }
+
+      state.lastSyncMessage = 'Foto de perfil actualizada.';
+      await loadDashboardData('animals', { skipRender: true });
+      await openAnimalProfile(animalId, 'photos');
+    });
+  });
+
   document.querySelector('[data-edit-animal]')?.addEventListener('click', async () => {
     state.editingAnimal = !state.editingAnimal;
     await renderShell();
@@ -1555,7 +1592,7 @@ async function renderShell() {
           await uploadAnimalPhoto(supabase, {
             animalId,
             file: photoFile,
-            note: 'Foto actualizada desde ficha',
+            note: 'Foto agregada desde ficha',
             actorId: state.session?.user?.id || null
           });
         } catch (photoErr) {
