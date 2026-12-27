@@ -4,6 +4,7 @@ import {
   getPendingOperations,
   syncOfflineQueue
 } from './core/offlineQueue.js';
+import { createAdminController } from './modules/admin.js';
 
 const HEALTH_EVENT_TYPES = [
   { value: 'visita_vet', label: 'Visita veterinaria' },
@@ -123,6 +124,13 @@ const MODULES = [
       },
       { name: 'notes', label: 'Observaciones', type: 'text', required: false, placeholder: 'Ej. SM-001 · Detalle opcional' }
     ]
+  },
+  {
+    id: 'admin',
+    label: 'Administración',
+    table: null,
+    adminOnly: true,
+    fields: []
   }
 ];
 
@@ -152,6 +160,28 @@ const appEl =
 const pendingBadgeEl = document.getElementById('pending-count');
 const statusBadgeEl = document.getElementById('net-status');
 const syncBtnEl = document.getElementById('sync-now-btn');
+
+const adminController = createAdminController({
+  getState: () => state,
+  setFeedback: (msg) => {
+    state.lastSyncMessage = msg;
+    const feedbackEl = document.getElementById('module-feedback');
+    if (feedbackEl) {
+      feedbackEl.innerHTML = `<p style="margin:0;font-weight:600;">${escapeHtml(msg)}</p>`;
+    }
+  },
+  onRefreshAll: async (tableToLoad = 'animals') => {
+    await refreshPendingCount();
+    await loadDashboardData(tableToLoad, { skipRender: true });
+  },
+  onClearOfflineDb: async () => {
+    await deleteOfflineDatabase();
+    state.pendingOps = [];
+    if (pendingBadgeEl) {
+      pendingBadgeEl.textContent = 'Pendientes: 0';
+    }
+  }
+});
 
 function todayIsoDate() {
   return new Date().toISOString().slice(0, 10);
@@ -252,6 +282,24 @@ function normalizePayloadForTable(table, payload, userId) {
   return clean;
 }
 
+function deleteOfflineDatabase(dbName = 'sanmateo_offline_db') {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') {
+      resolve(false);
+      return;
+    }
+    const req = indexedDB.deleteDatabase(dbName);
+    req.onsuccess = () => resolve(true);
+    req.onerror = () => resolve(false);
+    req.onblocked = () => resolve(false);
+  });
+}
+
+function getVisibleModules() {
+  const isAdmin = state.profile?.role_id === 'admin';
+  return MODULES.filter((m) => !m.adminOnly || isAdmin);
+}
+
 function setNetworkBadge() {
   const online = navigator.onLine;
   if (statusBadgeEl) {
@@ -281,7 +329,7 @@ async function loadProfile(userId) {
   try {
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, full_name, role_id')
+      .select('id, full_name, role_id, is_active')
       .eq('id', userId)
       .maybeSingle();
 
@@ -308,9 +356,9 @@ async function fetchTableRows(table) {
   return Array.isArray(data) ? data : [];
 }
 
-async function loadDashboardData(activeTable) {
+async function loadDashboardData(activeTable, { skipRender = false } = {}) {
   state.loadingData = true;
-  renderShell();
+  if (!skipRender) renderShell();
 
   try {
     if (navigator.onLine) {
@@ -318,7 +366,10 @@ async function loadDashboardData(activeTable) {
         fetchTableRows('animals'),
         fetchTableRows('milk_records'),
         fetchTableRows('finance_transactions'),
-        activeTable !== 'animals' && activeTable !== 'milk_records' && activeTable !== 'finance_transactions'
+        activeTable &&
+        activeTable !== 'animals' &&
+        activeTable !== 'milk_records' &&
+        activeTable !== 'finance_transactions'
           ? fetchTableRows(activeTable)
           : Promise.resolve(null)
       ]);
@@ -375,7 +426,7 @@ async function loadDashboardData(activeTable) {
     }
   } finally {
     state.loadingData = false;
-    renderShell();
+    if (!skipRender) await renderShell();
   }
 }
 
@@ -429,13 +480,13 @@ async function syncPendingQueue() {
 
   if (!navigator.onLine) {
     state.lastSyncMessage = 'Sin conexión: los registros siguen guardados en cola local.';
-    if (state.session) renderShell();
+    if (state.session) await renderShell();
     return;
   }
 
   state.syncing = true;
   state.lastSyncMessage = 'Sincronizando pendientes...';
-  if (state.session) renderShell();
+  if (state.session) await renderShell();
 
   try {
     const result = await syncOfflineQueue(supabase, { execute: executeOperation });
@@ -539,6 +590,7 @@ function renderLogin(errorMsg = '') {
 }
 
 function buildCombinedRows(currentModule) {
+  if (!currentModule.table) return [];
   const remoteRows = Array.isArray(state.rowsByTable[currentModule.table])
     ? state.rowsByTable[currentModule.table].map((row) => ({
         ...row,
@@ -695,23 +747,31 @@ function resetModuleFormDefaults(formEl) {
   }
 }
 
-function renderShell() {
-  const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
+async function renderShell() {
+  const visibleModules = getVisibleModules();
+  const currentModule =
+    visibleModules.find((m) => m.id === state.activeModule) || visibleModules[0];
+  state.activeModule = currentModule.id;
+
   const displayName = state.profile?.full_name || state.session?.user?.email || 'Usuario';
   const roleLabel = state.profile?.role_id || 'sin rol';
-  const rows = buildCombinedRows(currentModule);
+  const isAdminModule = currentModule.id === 'admin';
+  const rows = isAdminModule ? [] : buildCombinedRows(currentModule);
 
   const animalsKpi = state.kpis.animalsCount ?? '—';
   const milkKpi =
     state.kpis.milkLiters === null ? '—' : `${state.kpis.milkLiters.toFixed(1)} L`;
   const financeKpi = formatUsd(state.kpis.financeBalanceUsd);
+  const tableSubtitle = currentModule.table
+    ? `Tabla: public.${escapeHtml(currentModule.table)}`
+    : 'Control centralizado';
 
   appEl.innerHTML = `
     <section style="max-width:1120px;margin:24px auto;padding:20px;background:#ffffff;border:1px solid #d1d5db;border-radius:12px;">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px;">
         <div>
           <h2 style="margin:0;color:#14532d;">Finca San Mateo — ${escapeHtml(currentModule.label)}</h2>
-          <small style="color:#4b5563;">Usuario: ${escapeHtml(displayName)} (${escapeHtml(roleLabel)}) · Tabla: public.${escapeHtml(currentModule.table)}</small>
+          <small style="color:#4b5563;">Usuario: ${escapeHtml(displayName)} (${escapeHtml(roleLabel)}) · ${tableSubtitle}</small>
         </div>
         <div style="display:flex;gap:8px;">
           <button
@@ -751,7 +811,7 @@ function renderShell() {
       </div>
 
       <nav style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px;">
-        ${MODULES.map((m) => {
+        ${visibleModules.map((m) => {
           const active = m.id === currentModule.id;
           return `
             <button
@@ -767,42 +827,48 @@ function renderShell() {
         }).join('')}
       </nav>
 
-      <form id="module-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;margin-bottom:16px;">
-        ${currentModule.fields
-          .map(
-            (f) => `
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-            ${escapeHtml(f.label)}
-            ${renderFieldInput(f)}
-          </label>
-        `
-          )
-          .join('')}
-        <button
-          id="save-record-btn"
-          type="submit"
-          style="padding:11px 16px;background:#ca8a04;color:#111827;border:none;border-radius:8px;font-weight:700;cursor:pointer;"
-        >
-          Guardar registro
-        </button>
-      </form>
-
       <div id="module-feedback" style="margin-bottom:14px;font-size:14px;color:#1f2937;">
         ${state.lastSyncMessage ? `<p style="margin:0;font-weight:600;">${escapeHtml(state.lastSyncMessage)}</p>` : ''}
       </div>
 
-      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
-        <strong style="color:#111827;">Registros (${rows.length})</strong>
-        <input
-          id="table-search"
-          type="search"
-          value="${escapeHtml(state.searchQuery)}"
-          placeholder="Buscar en ${escapeHtml(currentModule.label)}..."
-          style="min-width:240px;padding:8px 12px;border:1px solid #9ca3af;border-radius:8px;font-size:13px;"
-        />
-      </div>
+      ${
+        isAdminModule
+          ? `<div id="admin-mount"></div>`
+          : `
+            <form id="module-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;margin-bottom:16px;">
+              ${currentModule.fields
+                .map(
+                  (f) => `
+                <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+                  ${escapeHtml(f.label)}
+                  ${renderFieldInput(f)}
+                </label>
+              `
+                )
+                .join('')}
+              <button
+                id="save-record-btn"
+                type="submit"
+                style="padding:11px 16px;background:#ca8a04;color:#111827;border:none;border-radius:8px;font-weight:700;cursor:pointer;"
+              >
+                Guardar registro
+              </button>
+            </form>
 
-      ${renderTable(currentModule, rows)}
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+              <strong style="color:#111827;">Registros (${rows.length})</strong>
+              <input
+                id="table-search"
+                type="search"
+                value="${escapeHtml(state.searchQuery)}"
+                placeholder="Buscar en ${escapeHtml(currentModule.label)}..."
+                style="min-width:240px;padding:8px 12px;border:1px solid #9ca3af;border-radius:8px;font-size:13px;"
+              />
+            </div>
+
+            ${renderTable(currentModule, rows)}
+          `
+      }
     </section>
   `;
 
@@ -810,19 +876,23 @@ function renderShell() {
     btn.addEventListener('click', async () => {
       state.activeModule = btn.getAttribute('data-module') || 'herd';
       state.lastSyncMessage = '';
-      const nextMod = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
+      const nextMod = getVisibleModules().find((m) => m.id === state.activeModule) || MODULES[0];
+      if (nextMod.id === 'admin') {
+        await renderShell();
+        return;
+      }
       await loadDashboardData(nextMod.table);
     });
   });
 
   document.getElementById('refresh-data-btn')?.addEventListener('click', async () => {
     await refreshPendingCount();
+    if (currentModule.id === 'admin') {
+      await adminController.loadAdminData();
+      await renderShell();
+      return;
+    }
     await loadDashboardData(currentModule.table);
-  });
-
-  document.getElementById('table-search')?.addEventListener('input', (e) => {
-    state.searchQuery = e.target.value || '';
-    renderShell();
   });
 
   document.getElementById('logout-btn')?.addEventListener('click', async () => {
@@ -830,6 +900,20 @@ function renderShell() {
     state.session = null;
     state.profile = null;
     renderLogin();
+  });
+
+  if (isAdminModule) {
+    const adminMount = document.getElementById('admin-mount');
+    if (adminMount) {
+      await adminController.loadAdminData();
+      adminController.render(adminMount);
+    }
+    return;
+  }
+
+  document.getElementById('table-search')?.addEventListener('input', (e) => {
+    state.searchQuery = e.target.value || '';
+    renderShell();
   });
 
   document.getElementById('module-form')?.addEventListener('submit', async (e) => {
@@ -863,7 +947,7 @@ function renderShell() {
       });
       await refreshPendingCount();
       resetModuleFormDefaults(formEl);
-      renderShell();
+      await renderShell();
       if (feedbackEl) {
         feedbackEl.innerHTML =
           '<p style="margin:0;color:#92400e;font-weight:600;">Guardado en cola offline (IndexedDB). Aparece como Pendiente sync.</p>';
@@ -886,7 +970,7 @@ function renderShell() {
       await refreshPendingCount();
       resetModuleFormDefaults(formEl);
       state.lastSyncMessage = `Sin respuesta remota (${err?.message || err}). Guardado en cola offline.`;
-      renderShell();
+      await renderShell();
     }
   });
 }
@@ -903,10 +987,10 @@ async function initApp() {
     }
   });
 
-  window.addEventListener('offline', () => {
+  window.addEventListener('offline', async () => {
     setNetworkBadge();
-    refreshPendingCount();
-    if (state.session) renderShell();
+    await refreshPendingCount();
+    if (state.session) await renderShell();
   });
 
   syncBtnEl?.addEventListener('click', () => {
