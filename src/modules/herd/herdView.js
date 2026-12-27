@@ -1,4 +1,330 @@
-if (tab === 'weaning') {
+function esc(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function renderAnimalDrawer(
+  profile,
+  {
+    activeTab = 'logbook',
+    canWrite = true,
+    isEditing = false,
+    categories = [],
+    animalsOptions = []
+  } = {}
+) {
+  const {
+    animal = {},
+    weaningStats = {},
+    weanings = [],
+    weighings = [],
+    offspring = [],
+    healthApplications = [],
+    logbook = [],
+    photos = []
+  } = profile || {};
+
+  const latestWeaning = weaningStats.latest;
+  const unweanedCalves = offspring.filter((c) => !c.weaned_at && c.status !== 'destetado');
+
+  const photoUrlsSet = new Set(
+    (Array.isArray(photos) ? photos : [])
+      .map((p) => p?.photo_url || p?.url || p?.public_url || '')
+      .filter(Boolean)
+  );
+  if (animal.current_photo_url) {
+    photoUrlsSet.add(animal.current_photo_url);
+  }
+  const photoCount = photoUrlsSet.size;
+
+  const findAnimalCode = (id) => {
+    if (!id) return '';
+    const match = animalsOptions.find((o) => String(o.id) === String(id));
+    return match?.code || match?.label || '';
+  };
+
+  return `
+    <div id="herd-drawer" style="margin-top:16px;padding:16px;border:1px solid #cbd5e1;border-radius:12px;background:#f8fafc;">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;">
+        <div style="display:flex;align-items:center;gap:12px;">
+          ${
+            animal.current_photo_url
+              ? `<img
+                  src="${esc(animal.current_photo_url)}"
+                  alt="${esc(animal.code || 'Animal')}"
+                  data-lightbox-url="${esc(animal.current_photo_url)}"
+                  data-lightbox-caption="${esc(`${animal.code || ''}${animal.name ? ` · ${animal.name}` : ''}`)}"
+                  title="Clic para ver en grande"
+                  style="width:68px;height:68px;object-fit:cover;border-radius:10px;border:1px solid #cbd5e1;background:#fff;cursor:zoom-in;"
+                />`
+              : `<div style="width:68px;height:68px;border-radius:10px;border:1px dashed #94a3b8;background:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;color:#64748b;font-size:12px;">Sin foto</div>`
+          }
+          <div>
+            <h3 style="margin:0;color:#14532d;">Ficha ${esc(animal.code)} ${animal.name ? `· ${esc(animal.name)}` : ''}</h3>
+            <small style="color:#475569;">
+              ${esc(animal.category || '—')} · ${esc(animal.breed || 'Sin raza')} · ${esc(animal.sex || '—')} · Estado: ${esc(animal.status || 'activo')} · Reprod: ${esc(animal.reproductive_status || '—')}
+            </small>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          ${
+            canWrite && animal.id
+              ? `
+                <button type="button" data-edit-animal style="padding:6px 12px;border:1px solid #0f766e;border-radius:8px;background:${
+                  isEditing ? '#0f766e' : '#fff'
+                };color:${isEditing ? '#fff' : '#0f766e'};font-size:12px;font-weight:700;cursor:pointer;">
+                  ${isEditing ? 'Cancelar edición' : 'Editar animal'}
+                </button>
+                <button type="button" data-animal-status="activo" style="padding:6px 10px;border:1px solid #166534;border-radius:8px;background:#fff;color:#166534;font-size:12px;font-weight:600;cursor:pointer;">Activo</button>
+                <button type="button" data-animal-status="vendido" style="padding:6px 10px;border:1px solid #b45309;border-radius:8px;background:#fff;color:#b45309;font-size:12px;font-weight:600;cursor:pointer;">Vendido</button>
+              `
+              : ''
+          }
+          <button id="close-herd-drawer" type="button" style="padding:6px 12px;border:1px solid #94a3b8;border-radius:8px;background:#fff;cursor:pointer;">
+            Cerrar ficha
+          </button>
+        </div>
+      </div>
+
+      ${
+        isEditing && canWrite
+          ? renderEditAnimalForm(animal, categories, findAnimalCode(animal.dam_id), findAnimalCode(animal.sire_id))
+          : ''
+      }
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px;">
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">Días prom. destete</div>
+          <div style="font-size:18px;font-weight:700;">${weaningStats.avgAgeDays != null ? `${Math.round(weaningStats.avgAgeDays)} d` : '—'}</div>
+        </div>
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">Peso destete prom.</div>
+          <div style="font-size:18px;font-weight:700;">${weaningStats.avgWeightKg != null ? `${Number(weaningStats.avgWeightKg).toFixed(1)} kg` : '—'}</div>
+        </div>
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">GDP destete</div>
+          <div style="font-size:18px;font-weight:700;">${weaningStats.avgAdgKgDay != null ? `${Number(weaningStats.avgAdgKgDay).toFixed(2)} kg/d` : '—'}</div>
+        </div>
+        <div style="padding:10px;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div style="font-size:11px;color:#64748b;">Precio / Valor destete</div>
+          <div style="font-size:18px;font-weight:700;">${latestWeaning?.price_usd != null ? `$${Number(latestWeaning.price_usd).toFixed(2)}` : '—'}</div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;">
+        ${[
+          ['logbook', `Bitácora (${logbook.length})`],
+          ['health', `Sanidad / Vacunas (${healthApplications.length})`],
+          ['weights', `Pesajes (${weighings.length})`],
+          ['weaning', `Crías y Destete (${offspring.length + weanings.length})`],
+          ['photos', `Fotos (${photoCount})`]
+        ]
+          .map(
+            ([key, label]) => `
+            <button type="button" data-herd-tab="${key}" style="padding:6px 12px;border-radius:8px;border:1px solid #166534;cursor:pointer;font-weight:600;background:${
+              activeTab === key ? '#166534' : '#fff'
+            };color:${activeTab === key ? '#fff' : '#166534'};">${esc(label)}</button>
+          `
+          )
+          .join('')}
+      </div>
+
+      ${renderTabBody(activeTab, { animal, weanings, weighings, offspring, unweanedCalves, healthApplications, logbook, photos }, canWrite)}
+    </div>
+  `;
+}
+
+function renderEditAnimalForm(animal, categories, damCode, sireCode) {
+  const catList = Array.isArray(categories) && categories.length
+    ? categories
+    : ['Vaca en ordeño', 'Novilla', 'Maute', 'Cría / Becerro', 'Toro'];
+  const currentCat = animal.category || '';
+  const hasCurrentCat = catList.some((c) => c === currentCat);
+
+  return `
+    <form id="edit-animal-form" style="margin-bottom:14px;padding:14px;background:#ffffff;border:1px solid #99f6e4;border-radius:10px;">
+      <div style="font-weight:700;color:#0f766e;margin-bottom:10px;">Editar datos del animal</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;">
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Arete / ID *
+          <input name="code" type="text" required value="${esc(animal.code || '')}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Nombre
+          <input name="name" type="text" value="${esc(animal.name || '')}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Origen
+          <select name="origin_type" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;background:#fff;">
+            <option value="born_on_farm" ${animal.origin_type !== 'purchased' ? 'selected' : ''}>Nacimiento en finca</option>
+            <option value="purchased" ${animal.origin_type === 'purchased' ? 'selected' : ''}>Compra</option>
+          </select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Sexo
+          <select name="sex" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;background:#fff;">
+            <option value="F" ${animal.sex !== 'M' ? 'selected' : ''}>Hembra (F)</option>
+            <option value="M" ${animal.sex === 'M' ? 'selected' : ''}>Macho (M)</option>
+          </select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Categoría
+          <select name="category" required style="padding:8px;border:1px solid #94a3b8;border-radius:6px;background:#fff;">
+            ${!hasCurrentCat && currentCat ? `<option value="${esc(currentCat)}" selected>${esc(currentCat)}</option>` : ''}
+            ${catList
+              .map((c) => `<option value="${esc(c)}" ${c === currentCat ? 'selected' : ''}>${esc(c)}</option>`)
+              .join('')}
+          </select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Raza
+          <input name="breed" type="text" value="${esc(animal.breed || '')}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Estado Reprod.
+          <select name="reproductive_status" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;background:#fff;">
+            ${['vacia', 'prenada', 'lactando', 'seca', 'no_aplica']
+              .map((st) => `<option value="${st}" ${animal.reproductive_status === st ? 'selected' : ''}>${st}</option>`)
+              .join('')}
+          </select>
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Fecha nacimiento
+          <input name="birth_date" type="date" value="${esc(animal.birth_date ? String(animal.birth_date).slice(0, 10) : '')}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Peso nac. / inicial (kg)
+          <input name="birth_weight_kg" type="number" step="any" value="${esc(animal.birth_weight_kg ?? '')}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Último peso (kg)
+          <input name="last_weight_kg" type="number" step="any" value="${esc(animal.last_weight_kg ?? '')}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Precio compra USD
+          <input name="acquisition_price_usd" type="number" step="any" value="${esc(animal.acquisition_price_usd ?? '')}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Madre (Arete)
+          <input name="dam_id" type="text" list="animals-datalist" autocomplete="off" value="${esc(damCode)}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Padre (Arete)
+          <input name="sire_id" type="text" list="animals-datalist" autocomplete="off" value="${esc(sireCode)}" style="padding:8px;border:1px solid #94a3b8;border-radius:6px;" />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+          Agregar foto a galería
+          <input name="photo_file" type="file" accept="image/*" style="padding:6px;border:1px solid #94a3b8;border-radius:6px;background:#fff;font-size:11px;" />
+        </label>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button type="submit" style="padding:8px 16px;background:#0f766e;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;">
+          Guardar cambios
+        </button>
+      </div>
+    </form>
+  `;
+}
+
+function renderTabBody(tab, data, canWrite) {
+  const { animal, weanings, weighings, offspring, unweanedCalves, healthApplications, logbook, photos } = data;
+
+  if (tab === 'photos') {
+    const rawPhotos = Array.isArray(photos) ? photos : [];
+    const gallery = [];
+    const seenUrls = new Set();
+
+    for (const p of rawPhotos) {
+      const url = p?.photo_url || p?.url || p?.public_url || '';
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      gallery.push({
+        id: p.id || '',
+        url,
+        note: p.note || (p.created_at ? new Date(p.created_at).toLocaleDateString('es-VE') : '')
+      });
+    }
+
+    if (animal.current_photo_url && !seenUrls.has(animal.current_photo_url)) {
+      gallery.unshift({
+        id: 'current',
+        url: animal.current_photo_url,
+        note: 'Foto principal actual'
+      });
+    }
+
+    if (!gallery.length) {
+      return '<p style="color:#64748b;">Sin fotos registradas para este animal.</p>';
+    }
+
+    return `
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:10px;">
+        ${gallery
+          .map((item) => {
+            const isProfile = animal.current_photo_url === item.url;
+            return `
+              <figure style="margin:0;background:#fff;border:1px solid ${isProfile ? '#166534' : '#e2e8f0'};border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px;">
+                <img
+                  src="${esc(item.url)}"
+                  alt="${esc(animal.code || 'Foto')}"
+                  data-lightbox-url="${esc(item.url)}"
+                  data-lightbox-caption="${esc(`${animal.code || ''}${item.note ? ` · ${item.note}` : ''}`)}"
+                  title="Clic para ver en grande"
+                  style="width:100%;height:130px;object-fit:cover;border-radius:6px;cursor:zoom-in;"
+                />
+                ${item.note ? `<figcaption style="font-size:11px;color:#475569;">${esc(item.note)}</figcaption>` : ''}
+                ${
+                  canWrite
+                    ? isProfile
+                      ? `<span style="font-size:11px;font-weight:700;color:#166534;">✓ Foto de perfil</span>`
+                      : `<button
+                          type="button"
+                          data-set-profile-photo="${esc(item.url)}"
+                          style="padding:5px 8px;border:1px solid #166534;border-radius:6px;background:#fff;color:#166534;font-size:11px;font-weight:700;cursor:pointer;"
+                        >
+                          Usar como perfil
+                        </button>`
+                    : ''
+                }
+              </figure>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  if (tab === 'health') {
+    if (!healthApplications.length) return '<p style="color:#64748b;">Sin eventos sanitarios registrados.</p>';
+    return `
+      <ul style="margin:0;padding-left:18px;">
+        ${healthApplications
+          .map(
+            (h) => `<li><strong>${esc(h.health_events?.event_type || 'Evento')}</strong> · ${esc(h.health_events?.product_name || '')} · Dosis: ${esc(h.dose_applied || '—')} · Retiro leche: ${esc(h.withdrawal_milk_until || '—')}</li>`
+          )
+          .join('')}
+      </ul>
+    `;
+  }
+
+  if (tab === 'weights') {
+    if (!weighings.length) return '<p style="color:#64748b;">Sin pesajes registrados.</p>';
+    return `
+      <ul style="margin:0;padding-left:18px;">
+        ${weighings
+          .map(
+            (w) => `<li><strong>${esc(w.weight_kg)} kg</strong> · ${esc(w.method || 'báscula')} · ${new Date(w.weighed_at).toLocaleDateString('es-VE')} ${w.notes ? `— ${esc(w.notes)}` : ''}</li>`
+          )
+          .join('')}
+      </ul>
+    `;
+  }
+
+  if (tab === 'weaning') {
     const calfOptions = [
       { id: animal.id, label: `Madre / Ficha actual (${animal.code || animal.id})` },
       ...offspring.map((c) => ({
@@ -129,3 +455,22 @@ if (tab === 'weaning') {
       </div>
     `;
   }
+
+  if (!logbook.length) return '<p style="color:#64748b;">Sin movimientos en la bitácora.</p>';
+  return `
+    <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;">
+      ${logbook
+        .map(
+          (ev) => `
+          <li>
+            <span style="font-size:11px;font-weight:700;text-transform:uppercase;color:#166534;">[${esc(ev.category)}]</span>
+            <strong>${esc(ev.title)}</strong>
+            <small style="color:#64748b;">· ${ev.event_at ? new Date(ev.event_at).toLocaleDateString('es-VE') : ''}</small>
+            ${ev.details ? `<div style="color:#334155;font-size:12px;">${esc(ev.details)}</div>` : ''}
+          </li>
+        `
+        )
+        .join('')}
+    </ul>
+  `;
+}
