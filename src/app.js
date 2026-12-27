@@ -10,10 +10,9 @@ const MODULES = [
     id: 'herd',
     label: 'Rebaño',
     table: 'animals',
-    searchKeys: ['tag_code', 'code', 'name', 'category', 'sex', 'breed'],
+    searchKeys: ['code', 'name', 'category', 'sex', 'breed'],
     fields: [
       { name: 'code', label: 'Código / Chapa', type: 'text', required: true, placeholder: 'SM-001' },
-      { name: 'tag_code', label: 'Arete', type: 'text', required: false, placeholder: '001' },
       {
         name: 'sex',
         label: 'Sexo',
@@ -257,14 +256,15 @@ async function executeOperation(op) {
     throw new Error('Operación offline incompleta.');
   }
 
-  const normalizedPayload =
-    table === 'animals'
-      ? {
-          ...payload,
-          sex: normalizeSex(payload.sex),
-          code: payload.code || payload.tag_code
-        }
-      : payload;
+  let normalizedPayload = payload;
+  if (table === 'animals') {
+    const { tag_code: _ignoredTagCode, ...restPayload } = payload;
+    normalizedPayload = {
+      ...restPayload,
+      sex: normalizeSex(payload.sex),
+      code: payload.code || payload.tag_code
+    };
+  }
 
   if (action === 'upsert') {
     const { error } = await supabase.from(table).upsert(normalizedPayload);
@@ -686,8 +686,8 @@ function renderShell() {
     }
 
     if (currentModule.table === 'animals') {
+      delete payload.tag_code;
       payload.sex = normalizeSex(payload.sex);
-      payload.code = payload.code || payload.tag_code;
     }
 
     const feedbackEl = document.getElementById('module-feedback');
