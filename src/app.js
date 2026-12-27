@@ -203,6 +203,7 @@ const state = {
   profile: null,
   activeModule: 'herd',
   searchQuery: '',
+  onlyNearCalving: false,
   syncing: false,
   loadingData: false,
   lastSyncMessage: '',
@@ -254,6 +255,11 @@ const adminController = createAdminController({
     }
   }
 });
+
+function isNearCalvingRow(row) {
+  const months = Number(row?.pregnancy_months);
+  return row?.reproductive_status === 'prenada' && Number.isFinite(months) && months >= 7.5;
+}
 
 function loadLocalCategories() {
   try {
@@ -715,7 +721,6 @@ async function insertOrUpsert(table, payload) {
     .select()
     .maybeSingle();
 
-  // Respaldo si public.animals aún no tiene pregnancy_months
   if (error && table === 'animals' && /pregnancy_months/i.test(error.message || '')) {
     const fallback = { ...payload };
     delete fallback.pregnancy_months;
@@ -976,7 +981,12 @@ function buildCombinedRows(currentModule) {
       _sync_status: 'Pendiente sync'
     }));
 
-  const combined = [...localPendingRows, ...remoteRows];
+  let combined = [...localPendingRows, ...remoteRows];
+
+  if (currentModule.id === 'herd' && state.onlyNearCalving) {
+    combined = combined.filter(isNearCalvingRow);
+  }
+
   const q = state.searchQuery.trim().toLowerCase();
   if (!q) return combined;
 
@@ -1025,12 +1035,31 @@ function renderTable(currentModule, rows) {
                 const origin = row.origin_type === 'purchased' ? 'Compra' : 'Nacimiento';
                 const weight = row.last_weight_kg ?? row.birth_weight_kg;
                 const caption = `${row.code || ''}${row.name ? ` · ${row.name}` : ''}`;
-                const reproLabel =
-                  row.reproductive_status === 'prenada' && row.pregnancy_months != null
-                    ? `prenada (${row.pregnancy_months} m)`
+
+                const months = Number(row.pregnancy_months);
+                const isPregnant = row.reproductive_status === 'prenada';
+                const isNearCalving = isPregnant && Number.isFinite(months) && months >= 7.5;
+                const isDryWindow = isPregnant && Number.isFinite(months) && months >= 6 && months < 7.5;
+
+                const reproBadgeStyle = isNearCalving
+                  ? 'background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;'
+                  : isDryWindow
+                    ? 'background:#ffedd5;color:#9a3412;border:1px solid #fdba74;'
+                    : isPregnant
+                      ? 'background:#e0e7ff;color:#1e40af;border:1px solid #a5b4fc;'
+                      : 'background:#f3f4f6;color:#374151;border:1px solid #e5e7eb;';
+
+                const reproText = isNearCalving
+                  ? `PRÓX. PARTO (${months} m)`
+                  : isPregnant && Number.isFinite(months)
+                    ? `prenada (${months} m)`
                     : (row.reproductive_status || '—');
+
+                const rowBg = isNearCalving ? '#fff7ed' : isPending ? '#fffbeb' : '#ffffff';
+                const rowShadow = isNearCalving ? 'box-shadow:inset 4px 0 0 #dc2626;' : '';
+
                 return `
-                  <tr style="background:${isPending ? '#fffbeb' : '#ffffff'};">
+                  <tr style="background:${rowBg};${rowShadow}">
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;white-space:nowrap;">
                       <span style="padding:2px 7px;border-radius:999px;font-weight:700;font-size:10.5px;background:${
                         isPending ? '#fef3c7' : '#dcfce7'
@@ -1061,8 +1090,10 @@ function renderTable(currentModule, rows) {
                       ${row.breed ? `<div style="font-size:11px;color:#6b7280;">${escapeHtml(row.breed)}</div>` : ''}
                     </td>
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;color:#374151;">
-                      <div>${escapeHtml(reproLabel)}</div>
-                      <div style="font-size:11px;color:#6b7280;">${escapeHtml(origin)}</div>
+                      <span style="display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:700;${reproBadgeStyle}">
+                        ${escapeHtml(reproText)}
+                      </span>
+                      <div style="font-size:11px;color:#6b7280;margin-top:2px;">${escapeHtml(origin)}</div>
                     </td>
                     <td style="padding:8px 10px;border-bottom:1px solid #f3f4f6;color:#374151;white-space:nowrap;">
                       ${weight != null ? `${escapeHtml(weight)} kg` : '—'}
@@ -1327,6 +1358,11 @@ async function renderShell() {
   const isAdminModule = currentModule.id === 'admin';
   const rows = isAdminModule ? [] : buildCombinedRows(currentModule);
 
+  const nearCalvingCount =
+    currentModule.id === 'herd'
+      ? (state.rowsByTable.animals || []).filter(isNearCalvingRow).length
+      : 0;
+
   const writePerm = getModuleWritePermission(currentModule.id);
   const canWriteCurrent = !writePerm || can(writePerm);
 
@@ -1459,7 +1495,22 @@ async function renderShell() {
             }
 
             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
-              <strong style="color:#111827;">Registros (${rows.length})</strong>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                <strong style="color:#111827;">Registros (${rows.length})</strong>
+                ${
+                  currentModule.id === 'herd'
+                    ? `<button
+                        id="toggle-near-calving-btn"
+                        type="button"
+                        style="padding:4px 10px;border-radius:999px;border:1px solid #dc2626;font-size:12px;font-weight:700;cursor:pointer;background:${
+                          state.onlyNearCalving ? '#dc2626' : '#fef2f2'
+                        };color:${state.onlyNearCalving ? '#ffffff' : '#991b1b'};"
+                      >
+                        Próximas a parto (${nearCalvingCount})
+                      </button>`
+                    : ''
+                }
+              </div>
               <input
                 id="table-search"
                 type="search"
@@ -1486,6 +1537,11 @@ async function renderShell() {
       ?.addEventListener('change', () => syncPregnancyMonthsVisibility(moduleFormEl));
   }
 
+  document.getElementById('toggle-near-calving-btn')?.addEventListener('click', async () => {
+    state.onlyNearCalving = !state.onlyNearCalving;
+    await renderShell();
+  });
+
   document.querySelectorAll('[data-lightbox-url]').forEach((img) => {
     img.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -1507,6 +1563,7 @@ async function renderShell() {
   document.querySelectorAll('[data-module]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       state.activeModule = btn.getAttribute('data-module') || 'herd';
+      state.onlyNearCalving = false;
       state.selectedAnimalProfile = null;
       state.editingAnimal = false;
       state.weaningDetail = null;
@@ -1538,6 +1595,7 @@ async function renderShell() {
     await supabase.auth.signOut();
     state.session = null;
     state.profile = null;
+    state.onlyNearCalving = false;
     state.selectedAnimalProfile = null;
     state.editingAnimal = false;
     state.weaningDetail = null;
@@ -1987,6 +2045,7 @@ async function initApp() {
     state.session = session;
     if (!session) {
       state.profile = null;
+      state.onlyNearCalving = false;
       state.selectedAnimalProfile = null;
       state.editingAnimal = false;
       state.weaningDetail = null;
