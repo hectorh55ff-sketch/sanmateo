@@ -1,12 +1,25 @@
 import {
   listProfiles,
   updateProfileRole,
+  listRolePermissions,
+  saveRolePermission,
+  inviteOrCreateUser,
   getAppSettings,
   saveAppSetting,
   deleteRemoteRecord,
   listAuditLogs
 } from '../core/adminService.js';
 import { getPendingOperations } from '../core/offlineQueue.js';
+
+const ROLES = ['admin', 'encargado', 'ordeñador', 'veterinario', 'lectura'];
+const MODULE_KEYS = [
+  ['herd', 'Rebaño'],
+  ['milk', 'Ordeño'],
+  ['finance', 'Finanzas'],
+  ['paddocks', 'Potreros'],
+  ['health', 'Salud y Reproducción'],
+  ['admin', 'Administración']
+];
 
 function esc(v) {
   return String(v ?? '')
@@ -19,6 +32,8 @@ function esc(v) {
 export function createAdminController({ getState, setFeedback, onRefreshAll, onClearOfflineDb }) {
   let subTab = 'users';
   let profiles = [];
+  let permissions = [];
+  let permissionRoleFilter = 'encargado';
   let settings = {};
   let auditLogs = [];
   let purgeTable = 'paddocks';
@@ -28,18 +43,36 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
   async function loadAdminData() {
     loading = true;
     try {
-      const [p, s, a] = await Promise.allSettled([
+      const [p, perms, s, a] = await Promise.allSettled([
         listProfiles(),
+        listRolePermissions(),
         getAppSettings(),
         listAuditLogs(25)
       ]);
       profiles = p.status === 'fulfilled' ? p.value : [];
+      permissions = perms.status === 'fulfilled' ? perms.value : [];
       settings = s.status === 'fulfilled' ? s.value : {};
       auditLogs = a.status === 'fulfilled' ? a.value : [];
       purgeRows = getState().rowsByTable?.[purgeTable] || [];
     } finally {
       loading = false;
     }
+  }
+
+  function getPermRow(roleId, moduleKey) {
+    const found = permissions.find(
+      (r) => r.role_id === roleId && r.module_key === moduleKey
+    );
+    if (found) return found;
+    const isAdmin = roleId === 'admin';
+    return {
+      role_id: roleId,
+      module_key: moduleKey,
+      can_view: isAdmin || moduleKey !== 'admin',
+      can_create: isAdmin,
+      can_edit: isAdmin,
+      can_delete: isAdmin
+    };
   }
 
   function render(container) {
@@ -68,6 +101,7 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;">
         ${[
           ['users', 'Usuarios y Roles'],
+          ['permissions', 'Permisos'],
           ['settings', 'Parámetros y Catálogos'],
           ['queue', `Cola Offline (${state.pendingOps.length})`],
           ['audit', 'Limpieza y Auditoría']
@@ -98,9 +132,31 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
   function renderSubView(farm, foragesText, state) {
     if (subTab === 'users') {
       return `
-        <p style="font-size:13px;color:#4b5563;margin-top:0;">
-          Para crear cuentas nuevas de correo/contraseña usa Supabase Auth (o Edge Function); aquí controlas rol y acceso.
-        </p>
+        <form id="admin-create-user-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;padding:14px;margin-bottom:16px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;align-items:end;">
+          <div style="grid-column:1/-1;font-weight:700;color:#14532d;font-size:14px;">Crear nuevo usuario</div>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+            Correo electrónico
+            <input name="email" type="email" required placeholder="operador@finca.com" style="padding:8px;border:1px solid #9ca3af;border-radius:8px;background:#fff;" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+            Nombre completo
+            <input name="full_name" type="text" placeholder="Juan Pérez" style="padding:8px;border:1px solid #9ca3af;border-radius:8px;background:#fff;" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+            Rol inicial
+            <select name="role_id" style="padding:8px;border:1px solid #9ca3af;border-radius:8px;background:#fff;">
+              ${ROLES.map((r) => `<option value="${r}" ${r === 'encargado' ? 'selected' : ''}>${r}</option>`).join('')}
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;">
+            Contraseña temporal (opcional)
+            <input name="password" type="password" minlength="6" placeholder="Mín. 6 caracteres" style="padding:8px;border:1px solid #9ca3af;border-radius:8px;background:#fff;" />
+          </label>
+          <button type="submit" style="padding:9px 14px;background:#166534;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;">
+            Crear usuario
+          </button>
+        </form>
+
         <div style="overflow-x:auto;border:1px solid #e5e7eb;border-radius:10px;">
           <table style="width:100%;border-collapse:collapse;font-size:13px;">
             <thead>
@@ -119,12 +175,10 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
                   <td style="padding:9px 10px;border-top:1px solid #f3f4f6;">${esc(p.full_name || p.id)}</td>
                   <td style="padding:9px 10px;border-top:1px solid #f3f4f6;">
                     <select class="admin-role-select" style="padding:6px;border-radius:6px;border:1px solid #9ca3af;">
-                      ${['admin', 'encargado', 'ordeñador', 'veterinario', 'lectura']
-                        .map(
-                          (r) =>
-                            `<option value="${r}" ${p.role_id === r ? 'selected' : ''}>${r}</option>`
-                        )
-                        .join('')}
+                      ${ROLES.map(
+                        (r) =>
+                          `<option value="${r}" ${p.role_id === r ? 'selected' : ''}>${r}</option>`
+                      ).join('')}
                     </select>
                   </td>
                   <td style="padding:9px 10px;border-top:1px solid #f3f4f6;">
@@ -140,6 +194,53 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
               `
                 )
                 .join('')}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    if (subTab === 'permissions') {
+      return `
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px;">
+          <label style="font-size:13px;font-weight:600;">
+            Rol a configurar:
+            <select id="admin-perm-role-filter" style="padding:7px;border:1px solid #9ca3af;border-radius:8px;margin-left:6px;">
+              ${ROLES.map(
+                (r) => `<option value="${r}" ${permissionRoleFilter === r ? 'selected' : ''}>${r}</option>`
+              ).join('')}
+            </select>
+          </label>
+        </div>
+
+        <div style="overflow-x:auto;border:1px solid #e5e7eb;border-radius:10px;">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead>
+              <tr style="background:#f3f4f6;text-align:left;">
+                <th style="padding:10px;">Módulo</th>
+                <th style="padding:10px;">Ver</th>
+                <th style="padding:10px;">Crear</th>
+                <th style="padding:10px;">Editar</th>
+                <th style="padding:10px;">Borrar</th>
+                <th style="padding:10px;">Acción</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${MODULE_KEYS.map(([modKey, modLabel]) => {
+                const perm = getPermRow(permissionRoleFilter, modKey);
+                return `
+                  <tr data-perm-module="${esc(modKey)}">
+                    <td style="padding:9px 10px;border-top:1px solid #f3f4f6;font-weight:600;">${esc(modLabel)}</td>
+                    <td style="padding:9px 10px;border-top:1px solid #f3f4f6;"><input type="checkbox" class="perm-view" ${perm.can_view ? 'checked' : ''} /></td>
+                    <td style="padding:9px 10px;border-top:1px solid #f3f4f6;"><input type="checkbox" class="perm-create" ${perm.can_create ? 'checked' : ''} /></td>
+                    <td style="padding:9px 10px;border-top:1px solid #f3f4f6;"><input type="checkbox" class="perm-edit" ${perm.can_edit ? 'checked' : ''} /></td>
+                    <td style="padding:9px 10px;border-top:1px solid #f3f4f6;"><input type="checkbox" class="perm-delete" ${perm.can_delete ? 'checked' : ''} /></td>
+                    <td style="padding:9px 10px;border-top:1px solid #f3f4f6;">
+                      <button type="button" class="admin-save-perm" style="padding:6px 10px;background:#166534;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:600;">Guardar</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
             </tbody>
           </table>
         </div>
@@ -242,6 +343,28 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
   }
 
   function bindSubViewEvents(container, state) {
+    container.querySelector('#admin-create-user-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.currentTarget);
+      const email = String(fd.get('email') || '').trim();
+      const full_name = String(fd.get('full_name') || '').trim();
+      const role_id = String(fd.get('role_id') || 'encargado').trim();
+      const password = String(fd.get('password') || '').trim();
+
+      try {
+        await inviteOrCreateUser(
+          { email, full_name, role_id, password: password || undefined },
+          state.session?.user?.id
+        );
+        setFeedback(`Usuario ${email} creado con rol ${role_id}.`);
+        e.currentTarget.reset();
+        await loadAdminData();
+        render(container);
+      } catch (err) {
+        setFeedback(err?.message || 'No se pudo crear el usuario.');
+      }
+    });
+
     container.querySelectorAll('.admin-save-user').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const tr = btn.closest('tr');
@@ -256,6 +379,35 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
           render(container);
         } catch (err) {
           setFeedback(`Error al actualizar perfil: ${err.message}`);
+        }
+      });
+    });
+
+    container.querySelector('#admin-perm-role-filter')?.addEventListener('change', (e) => {
+      permissionRoleFilter = e.target.value;
+      render(container);
+    });
+
+    container.querySelectorAll('.admin-save-perm').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tr = btn.closest('tr');
+        const module_key = tr?.getAttribute('data-perm-module');
+        if (!module_key) return;
+        const perm = {
+          role_id: permissionRoleFilter,
+          module_key,
+          can_view: Boolean(tr.querySelector('.perm-view')?.checked),
+          can_create: Boolean(tr.querySelector('.perm-create')?.checked),
+          can_edit: Boolean(tr.querySelector('.perm-edit')?.checked),
+          can_delete: Boolean(tr.querySelector('.perm-delete')?.checked)
+        };
+        try {
+          await saveRolePermission(perm, state.session?.user?.id);
+          setFeedback(`Permisos guardados para ${permissionRoleFilter} en ${module_key}.`);
+          await loadAdminData();
+          render(container);
+        } catch (err) {
+          setFeedback(`Error al guardar permisos: ${err.message}`);
         }
       });
     });
