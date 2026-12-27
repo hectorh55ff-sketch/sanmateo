@@ -30,8 +30,10 @@ const MODULES = [
     id: 'milk',
     label: 'Ordeño',
     table: 'milk_records',
-    searchKeys: ['shift', 'notes', 'recorded_by'],
+    searchKeys: ['animal_id', 'milk_date', 'shift', 'notes', 'recorded_by'],
     fields: [
+      { name: 'animal_id', label: 'Animal', type: 'select-animals', required: true },
+      { name: 'milk_date', label: 'Fecha', type: 'date', required: true },
       { name: 'liters', label: 'Litros', type: 'number', required: true, placeholder: '12.5' },
       {
         name: 'shift',
@@ -111,6 +113,7 @@ const state = {
   lastSyncMessage: '',
   rowsByTable: {},
   tableErrors: {},
+  animalsOptions: [],
   kpis: {
     animalsCount: null,
     milkLiters: null,
@@ -167,6 +170,7 @@ function normalizePayloadForTable(table, payload, userId) {
     const shiftVal = String(clean.shift || 'AM').trim().toUpperCase();
     return {
       ...clean,
+      milk_date: clean.milk_date || new Date().toISOString().slice(0, 10),
       shift: shiftVal === 'PM' ? 'PM' : 'AM',
       recorded_by: clean.recorded_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
@@ -282,6 +286,10 @@ async function loadDashboardData(activeTable) {
         state.rowsByTable.animals = animalsRes.value;
         state.tableErrors.animals = '';
         state.kpis.animalsCount = animalsRes.value.length;
+        state.animalsOptions = animalsRes.value.map((a) => ({
+          id: a.id,
+          label: `${a.code || a.id}${a.category ? ` (${a.category})` : ''}`
+        }));
       } else {
         state.tableErrors.animals = animalsRes.reason?.message || 'Error en animals';
       }
@@ -328,6 +336,19 @@ async function loadDashboardData(activeTable) {
   }
 }
 
+async function insertOrUpsert(table, payload) {
+  if (table === 'milk_records') {
+    const { error } = await supabase
+      .from(table)
+      .upsert(payload, { onConflict: 'animal_id,milk_date,shift' });
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const { error } = await supabase.from(table).insert(payload);
+  if (error) throw new Error(error.message);
+}
+
 async function executeOperation(op) {
   const { table, action, payload } = op;
   if (!table || !payload) {
@@ -339,6 +360,10 @@ async function executeOperation(op) {
     payload,
     state.session?.user?.id || null
   );
+
+  if (table === 'milk_records' && !normalizedPayload.animal_id) {
+    throw new Error('Falta animal_id en registro de ordeño.');
+  }
 
   if (action === 'upsert') {
     const { error } = await supabase.from(table).upsert(normalizedPayload);
@@ -353,8 +378,7 @@ async function executeOperation(op) {
     return;
   }
 
-  const { error } = await supabase.from(table).insert(normalizedPayload);
-  if (error) throw new Error(error.message);
+  await insertOrUpsert(table, normalizedPayload);
 }
 
 async function syncPendingQueue() {
@@ -569,6 +593,25 @@ function renderTable(currentModule, rows) {
 }
 
 function renderFieldInput(field) {
+  if (field.type === 'select-animals') {
+    const opts = state.animalsOptions;
+    return `
+      <select
+        name="${field.name}"
+        ${field.required ? 'required' : ''}
+        style="padding:10px;border:1px solid #9ca3af;border-radius:8px;background:#ffffff;"
+      >
+        <option value="">Selecciona un animal...</option>
+        ${opts
+          .map(
+            (opt) =>
+              `<option value="${escapeHtml(opt.id)}">${escapeHtml(opt.label)}</option>`
+          )
+          .join('')}
+      </select>
+    `;
+  }
+
   if (field.type === 'select' && Array.isArray(field.options)) {
     return `
       <select
@@ -586,13 +629,17 @@ function renderFieldInput(field) {
     `;
   }
 
+  const defaultValue =
+    field.type === 'date' ? new Date().toISOString().slice(0, 10) : '';
+
   return `
     <input
       name="${field.name}"
       type="${field.type}"
+      value="${escapeHtml(defaultValue)}"
       step="${field.type === 'number' ? 'any' : ''}"
       ${field.required ? 'required' : ''}
-      placeholder="${escapeHtml(field.placeholder)}"
+      placeholder="${escapeHtml(field.placeholder || '')}"
       style="padding:10px;border:1px solid #9ca3af;border-radius:8px;"
     />
   `;
@@ -775,10 +822,7 @@ function renderShell() {
     }
 
     try {
-      const { error } = await supabase.from(currentModule.table).insert(payload);
-      if (error) {
-        throw new Error(error.message);
-      }
+      await insertOrUpsert(currentModule.table, payload);
       formEl.reset();
       state.lastSyncMessage = 'Registro guardado en Supabase.';
       await loadDashboardData(currentModule.table);
