@@ -32,11 +32,12 @@ const MODULES = [
     id: 'finance',
     label: 'Finanzas',
     table: 'finance_transactions',
-    searchKeys: ['concept', 'description', 'type', 'entry_type', 'currency'],
+    searchKeys: ['description', 'category', 'tx_type', 'payment_method'],
     fields: [
-      { name: 'concept', label: 'Concepto', type: 'text', required: true, placeholder: 'Concentrado / Venta leche' },
+      { name: 'description', label: 'Descripción', type: 'text', required: true, placeholder: 'Mantenimiento / Venta leche' },
+      { name: 'category', label: 'Categoría', type: 'text', required: true, placeholder: 'Concentrado / Taller' },
       { name: 'amount_usd', label: 'Monto USD', type: 'number', required: true, placeholder: '100' },
-      { name: 'entry_type', label: 'Tipo', type: 'text', required: true, placeholder: 'ingreso / gasto' }
+      { name: 'tx_type', label: 'Tipo', type: 'text', required: true, placeholder: 'ingreso / gasto' }
     ]
   },
   {
@@ -195,7 +196,7 @@ async function loadDashboardData(activeTable) {
         state.kpis.financeBalanceUsd = financeRes.value.reduce((sum, row) => {
           const amount = Number(row.amount_usd ?? row.amount ?? 0);
           if (!Number.isFinite(amount)) return sum;
-          const kind = String(row.entry_type ?? row.type ?? '').toLowerCase();
+          const kind = String(row.tx_type ?? row.entry_type ?? row.type ?? '').toLowerCase();
           if (kind.includes('gasto') || kind.includes('expense') || kind.includes('egreso')) {
             return sum - Math.abs(amount);
           }
@@ -401,7 +402,7 @@ function renderTable(currentModule, rows) {
 
   const preferredCols = ['_sync_status', ...currentModule.fields.map((f) => f.name), 'created_at'];
   const extraKeys = Object.keys(rows[0]).filter(
-    (k) => !preferredCols.includes(k) && k !== 'created_by' && k !== 'id'
+    (k) => !preferredCols.includes(k) && k !== 'created_by' && k !== 'recorded_by' && k !== 'id'
   );
   const columns = [...preferredCols, ...extraKeys.slice(0, 3)];
 
@@ -604,10 +605,17 @@ function renderShell() {
     e.preventDefault();
     const formEl = e.currentTarget;
     const formData = new FormData(formEl);
-    const payload = {
-      created_by: state.session?.user?.id || null,
-      created_at: new Date().toISOString()
-    };
+    const isFinance = currentModule.table === 'finance_transactions';
+    const payload = isFinance
+      ? {
+          recorded_by: state.session?.user?.id || null,
+          tx_date: new Date().toISOString().slice(0, 10),
+          created_at: new Date().toISOString()
+        }
+      : {
+          created_by: state.session?.user?.id || null,
+          created_at: new Date().toISOString()
+        };
 
     for (const [key, value] of formData.entries()) {
       const trimmed = String(value).trim();
