@@ -18,6 +18,14 @@ import {
   uploadAnimalPhoto
 } from './modules/herd/herdService.js';
 import { renderAnimalDrawer } from './modules/herd/herdView.js';
+import {
+  VACCINE_PROTOCOLS,
+  classifyAnimalGroup,
+  listHealthApplicationsByEvents,
+  listHealthEvents,
+  saveHealthRecord
+} from './modules/health/healthService.js';
+import { renderHealthModule } from './modules/health/healthView.js';
 
 const HEALTH_EVENT_TYPES = [
   { value: 'visita_vet', label: 'Visita veterinaria' },
@@ -170,27 +178,8 @@ const MODULES = [
     id: 'health',
     label: 'Salud y Reproducción',
     table: 'health_events',
-    searchKeys: ['event_type', 'scope', 'notes'],
-    fields: [
-      {
-        name: 'event_type',
-        label: 'Evento',
-        type: 'select',
-        required: true,
-        options: HEALTH_EVENT_TYPES
-      },
-      {
-        name: 'scope',
-        label: 'Ámbito',
-        type: 'select',
-        required: true,
-        options: [
-          { value: 'animal', label: 'Animal' },
-          { value: 'lot', label: 'Lote' }
-        ]
-      },
-      { name: 'notes', label: 'Observaciones', type: 'text', required: false, placeholder: 'Ej. SM-001 · Detalle opcional' }
-    ]
+    searchKeys: ['event_type', 'scope', 'product_name', 'vet_name', 'notes'],
+    fields: []
   },
   {
     id: 'admin',
@@ -223,6 +212,17 @@ const state = {
   editingAnimal: false,
   weaningDetail: null,
   lightboxPhoto: null,
+  healthEvents: [],
+  healthApplications: [],
+  healthFormState: {
+    eventType: 'vacuna',
+    scope: 'animal',
+    group: 'all',
+    protocolId: VACCINE_PROTOCOLS[0].id,
+    selectedAnimalIds: [],
+    eventTypeFilter: '',
+    searchQuery: ''
+  },
   kpis: {
     animalsCount: null,
     milkLiters: null,
@@ -230,6 +230,8 @@ const state = {
   },
   pendingOps: []
 };
+
+const pendingEventIdByClientId = new Map();
 
 const appEl =
   document.getElementById('app') ||
@@ -255,6 +257,7 @@ const adminController = createAdminController({
   },
   onClearOfflineDb: async () => {
     await deleteOfflineDatabase();
+    pendingEventIdByClientId.clear();
     state.pendingOps = [];
     if (pendingBadgeEl) {
       pendingBadgeEl.textContent = 'Pendientes: 0';
@@ -306,6 +309,20 @@ function getAnimalKey(row) {
 function computeCalvingInfo(row) {
   if (!row || row.reproductive_status !== 'prenada') {
     return { isPregnant: false, daysLeft: null, estimatedDate: null, currentMonths: null };
+  }
+
+  if (row.expected_calving_date) {
+    const targetMs = new Date(`${String(row.expected_calving_date).slice(0, 10)}T12:00:00.000Z`).getTime();
+    if (Number.isFinite(targetMs)) {
+      const daysLeft = Math.round((targetMs - Date.now()) / 86400000);
+      const daysPregnantNow = Math.max(0, Math.min(10.5, (GESTATION_DAYS - daysLeft) / 30.4375));
+      return {
+        isPregnant: true,
+        daysLeft,
+        estimatedDate: String(row.expected_calving_date).slice(0, 10),
+        currentMonths: Number(daysPregnantNow.toFixed(1))
+      };
+    }
   }
 
   const key = getAnimalKey(row);
@@ -509,7 +526,7 @@ function enrichProfileWithAudit(profile) {
     ...profile,
     animal: {
       ...profile.animal,
-      estimated_calving_date: profile.animal.estimated_calving_date || calving.estimatedDate,
+      estimated_calving_date: profile.animal.expected_calving_date || calving.estimatedDate,
       calving_days_left: calving.daysLeft
     },
     logbook: merged
@@ -774,9 +791,24 @@ function normalizePayloadForTable(table, payload, userId) {
     const normalizedScope = scopeMap[rawScope] || 'lot';
     return {
       ...clean,
+      event_date: clean.event_date || todayIsoDate(),
       event_type: normalizeHealthEventType(clean.event_type),
       scope: normalizedScope,
+      is_emergency: Boolean(clean.is_emergency),
+      withdrawal_milk_days: Math.max(0, Number(clean.withdrawal_milk_days) || 0),
+      withdrawal_meat_days: Math.max(0, Number(clean.withdrawal_meat_days) || 0),
+      client_id: clean.client_id || crypto.randomUUID(),
       created_by: clean.created_by ?? userId ?? null,
+      created_at: clean.created_at || new Date().toISOString()
+    };
+  }
+
+  if (table === 'health_applications') {
+    return {
+      ...clean,
+      is_emergency: Boolean(clean.is_emergency),
+      client_id: clean.client_id || crypto.randomUUID(),
+      recorded_by: clean.recorded_by ?? userId ?? null,
       created_at: clean.created_at || new Date().toISOString()
     };
   }
@@ -870,7 +902,8 @@ async function loadDashboardData(activeTable, { skipRender = false } = {}) {
         activeTable &&
         activeTable !== 'animals' &&
         activeTable !== 'milk_records' &&
-        activeTable !== 'finance_transactions'
+        activeTable !== 'finance_transactions' &&
+        activeTable !== 'health_events'
           ? fetchTableRows(activeTable)
           : Promise.resolve(null)
       ]);
@@ -884,6 +917,9 @@ async function loadDashboardData(activeTable, { skipRender = false } = {}) {
         state.animalsOptions = animalsRes.value.map((a) => ({
           id: a.id,
           code: a.code || '',
+          sex: a.sex || '',
+          category: a.category || '',
+          status: a.status || 'activo',
           label: `${a.code || a.id}${a.name ? ` · ${a.name}` : ''}${a.category ? ` (${a.category})` : ''}`
         }));
       } else {
@@ -919,7 +955,20 @@ async function loadDashboardData(activeTable, { skipRender = false } = {}) {
           financeRes.reason?.message || 'Error en finance_transactions';
       }
 
-      if (activeRes.status === 'fulfilled' && Array.isArray(activeRes.value)) {
+      if (activeTable === 'health_events') {
+        try {
+          const evs = await listHealthEvents(supabase, { limit: 100 });
+          state.healthEvents = evs;
+          state.rowsByTable.health_events = evs;
+          state.healthApplications = await listHealthApplicationsByEvents(
+            supabase,
+            evs.map((e) => e.id)
+          );
+          state.tableErrors.health_events = '';
+        } catch (err) {
+          state.tableErrors.health_events = err?.message || 'Error en health_events';
+        }
+      } else if (activeRes.status === 'fulfilled' && Array.isArray(activeRes.value)) {
         state.rowsByTable[activeTable] = activeRes.value;
         state.tableErrors[activeTable] = '';
       } else if (activeRes.status === 'rejected') {
@@ -959,14 +1008,35 @@ async function executeOperation(op) {
   const { table, action, payload } = op;
   if (!table || !payload) throw new Error('Operación offline incompleta.');
 
+  const rawPayload = { ...payload };
+  const pendingEventClientId = rawPayload._pending_event_client_id || null;
+  delete rawPayload._pending_event_client_id;
+
   const normalizedPayload = normalizePayloadForTable(
     table,
-    payload,
+    rawPayload,
     state.session?.user?.id || null
   );
 
   if (table === 'milk_records' && !normalizedPayload.animal_id) {
     throw new Error('Falta animal_id en registro de ordeño.');
+  }
+
+  if (table === 'health_applications' && !normalizedPayload.event_id && pendingEventClientId) {
+    const resolvedEventId = pendingEventIdByClientId.get(pendingEventClientId);
+    if (resolvedEventId) {
+      normalizedPayload.event_id = resolvedEventId;
+    } else {
+      const { data: evRow } = await supabase
+        .from('health_events')
+        .select('id')
+        .eq('client_id', pendingEventClientId)
+        .maybeSingle();
+      if (evRow?.id) {
+        normalizedPayload.event_id = evRow.id;
+        pendingEventIdByClientId.set(pendingEventClientId, evRow.id);
+      }
+    }
   }
 
   if (action === 'upsert') {
@@ -988,7 +1058,10 @@ async function executeOperation(op) {
     return;
   }
 
-  await insertOrUpsert(table, normalizedPayload);
+  const created = await insertOrUpsert(table, normalizedPayload);
+  if (table === 'health_events' && normalizedPayload.client_id && created?.id) {
+    pendingEventIdByClientId.set(normalizedPayload.client_id, created.id);
+  }
 }
 
 async function syncPendingQueue() {
@@ -1005,6 +1078,7 @@ async function syncPendingQueue() {
   if (state.session) await renderShell();
 
   try {
+    pendingEventIdByClientId.clear();
     const result = await syncOfflineQueue(supabase, { execute: executeOperation });
     if (result.offline) {
       state.lastSyncMessage = 'Sin conexión: los registros siguen guardados en cola local.';
@@ -1025,6 +1099,25 @@ async function syncPendingQueue() {
       await loadDashboardData(currentModule.table);
     }
   }
+}
+
+function getAnimalIdsForGroup(group) {
+  const activeAnimals = (state.rowsByTable.animals || []).filter(
+    (a) => (a.status || 'activo') === 'activo'
+  );
+  if (!group || group === 'all') return activeAnimals.map((a) => String(a.id));
+  return activeAnimals
+    .filter((a) => classifyAnimalGroup(a) === group)
+    .map((a) => String(a.id));
+}
+
+function applyVaccineAutoselection(protocolId) {
+  const protocol =
+    VACCINE_PROTOCOLS.find((p) => p.id === protocolId) || VACCINE_PROTOCOLS[0];
+  state.healthFormState.protocolId = protocol.id;
+  state.healthFormState.group = protocol.targetGroup;
+  state.healthFormState.scope = 'lot';
+  state.healthFormState.selectedAnimalIds = getAnimalIdsForGroup(protocol.targetGroup);
 }
 
 async function buildWeaningDetail(targetId, weaningId = null, fallbackWeaning = null) {
@@ -1622,7 +1715,8 @@ async function renderShell() {
   const displayName = state.profile?.full_name || state.session?.user?.email || 'Usuario';
   const roleLabel = state.profile?.role_id || 'sin rol';
   const isAdminModule = currentModule.id === 'admin';
-  const rows = isAdminModule ? [] : buildCombinedRows(currentModule);
+  const isHealthModule = currentModule.id === 'health';
+  const rows = isAdminModule || isHealthModule ? [] : buildCombinedRows(currentModule);
 
   const nearCalvingCount =
     currentModule.id === 'herd'
@@ -1672,6 +1766,25 @@ async function renderShell() {
             })
           : ''
       : '';
+
+  const healthHtml = isHealthModule
+    ? renderHealthModule({
+        animals: (state.rowsByTable.animals || []).filter(
+          (a) => (a.status || 'activo') === 'activo'
+        ),
+        events: state.healthEvents,
+        applications: state.healthApplications,
+        canWrite: canWriteCurrent,
+        selectedEventType: state.healthFormState.eventType,
+        selectedScope: state.healthFormState.scope,
+        selectedGroup: state.healthFormState.group,
+        selectedProtocolId: state.healthFormState.protocolId,
+        selectedAnimalIds: state.healthFormState.selectedAnimalIds,
+        eventTypeFilter: state.healthFormState.eventTypeFilter,
+        searchQuery: state.healthFormState.searchQuery,
+        todayDate: todayIsoDate()
+      })
+    : '';
 
   appEl.innerHTML = `
     <datalist id="animals-datalist">
@@ -1750,7 +1863,13 @@ async function renderShell() {
       ${
         isAdminModule
           ? `<div id="admin-mount"></div>${renderCategoriesManager()}`
-          : `
+          : isHealthModule
+            ? `${
+                !canWriteCurrent
+                  ? `<div style="padding:10px 12px;margin-bottom:14px;background:#f3f4f6;color:#4b5563;border-radius:8px;font-size:13px;">Modo lectura para tu rol en <strong>${escapeHtml(currentModule.label)}</strong>.</div>`
+                  : ''
+              }${healthHtml}`
+            : `
             ${
               canWriteCurrent
                 ? `
@@ -1883,6 +2002,9 @@ async function renderShell() {
         await renderShell();
         return;
       }
+      if (nextMod.id === 'health' && state.healthFormState.eventType === 'vacuna' && !state.healthFormState.selectedAnimalIds.length) {
+        applyVaccineAutoselection(state.healthFormState.protocolId);
+      }
       await loadDashboardData(nextMod.table);
     });
   });
@@ -1951,6 +2073,135 @@ async function renderShell() {
         state.lastSyncMessage = `Categoría "${name}" eliminada.`;
         await renderShell();
       });
+    });
+
+    return;
+  }
+
+  if (isHealthModule) {
+    document.getElementById('health-event-type')?.addEventListener('change', async (e) => {
+      const nextType = e.target.value || 'vacuna';
+      state.healthFormState.eventType = nextType;
+      if (nextType === 'vacuna') {
+        applyVaccineAutoselection(state.healthFormState.protocolId);
+      }
+      await renderShell();
+    });
+
+    document.getElementById('health-scope')?.addEventListener('change', async (e) => {
+      state.healthFormState.scope = e.target.value || 'animal';
+      await renderShell();
+    });
+
+    document.querySelectorAll('[data-health-group]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const grp = btn.getAttribute('data-health-group') || 'all';
+        state.healthFormState.group = grp;
+        state.healthFormState.selectedAnimalIds = getAnimalIdsForGroup(grp);
+        await renderShell();
+      });
+    });
+
+    document.getElementById('health-vaccine-protocol')?.addEventListener('change', async (e) => {
+      const protoId = e.target.value || VACCINE_PROTOCOLS[0].id;
+      applyVaccineAutoselection(protoId);
+      await renderShell();
+    });
+
+    document.getElementById('health-select-group-btn')?.addEventListener('click', async () => {
+      state.healthFormState.selectedAnimalIds = getAnimalIdsForGroup(state.healthFormState.group);
+      await renderShell();
+    });
+
+    document.getElementById('health-clear-selection-btn')?.addEventListener('click', async () => {
+      state.healthFormState.selectedAnimalIds = [];
+      await renderShell();
+    });
+
+    document.querySelectorAll('[data-health-animal-id]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        const id = String(chk.getAttribute('data-health-animal-id') || '');
+        const current = new Set((state.healthFormState.selectedAnimalIds || []).map(String));
+        if (chk.checked) current.add(id);
+        else current.delete(id);
+        state.healthFormState.selectedAnimalIds = Array.from(current);
+      });
+    });
+
+    document.getElementById('health-type-filter')?.addEventListener('change', async (e) => {
+      state.healthFormState.eventTypeFilter = e.target.value || '';
+      await renderShell();
+    });
+
+    document.getElementById('health-search')?.addEventListener('input', (e) => {
+      state.healthFormState.searchQuery = e.target.value || '';
+      renderShell();
+    });
+
+    document.getElementById('health-event-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!canWriteCurrent) {
+        state.lastSyncMessage = 'No tienes permiso para guardar eventos sanitarios.';
+        await renderShell();
+        return;
+      }
+
+      const fd = new FormData(e.currentTarget);
+      const checkedIds = Array.from(
+        document.querySelectorAll('[data-health-animal-id]:checked')
+      ).map((el) => String(el.getAttribute('data-health-animal-id') || ''));
+
+      const animalIds = checkedIds.length
+        ? checkedIds
+        : state.healthFormState.selectedAnimalIds;
+
+      const eventType = String(fd.get('event_type') || state.healthFormState.eventType || 'vacuna');
+      const scope = String(fd.get('scope') || (animalIds.length > 1 ? 'lot' : 'animal'));
+      const eventDate = String(fd.get('event_date') || todayIsoDate());
+      const vetName = String(fd.get('vet_name') || '').trim() || null;
+      const productName = String(fd.get('product_name') || '').trim() || null;
+      const doseApplied = String(fd.get('dose_applied') || '').trim() || null;
+      const withdrawalMilkDays = Number(fd.get('withdrawal_milk_days') || 0);
+      const withdrawalMeatDays = Number(fd.get('withdrawal_meat_days') || 0);
+      const isEmergency = fd.get('is_emergency') === '1';
+      const palpationResult = String(fd.get('palpation_result') || '').trim() || null;
+      const gestationRaw = String(fd.get('gestation_months') || '').trim();
+      const gestationMonths = gestationRaw === '' ? null : Number(gestationRaw);
+      const expectedCalvingDate = String(fd.get('expected_calving_date') || '').trim() || null;
+      const notes = String(fd.get('notes') || '').trim() || null;
+
+      try {
+        const res = await saveHealthRecord(supabase, {
+          eventType,
+          scope,
+          eventDate,
+          vetName,
+          productName,
+          doseNotes: doseApplied,
+          doseApplied,
+          isEmergency,
+          withdrawalMilkDays,
+          withdrawalMeatDays,
+          notes,
+          animalIds,
+          palpationResult,
+          gestationMonths,
+          expectedCalvingDate,
+          actorId: state.session?.user?.id || null,
+          channel: 'web',
+          isOnline: navigator.onLine
+        });
+
+        await refreshPendingCount();
+        state.healthFormState.selectedAnimalIds = [];
+        state.lastSyncMessage = res.queued
+          ? `Evento sanitario (${animalIds.length} animal(es)) guardado en cola offline.`
+          : `Evento sanitario guardado en Supabase (${animalIds.length} aplicación(es)).`;
+        await loadDashboardData('health_events');
+      } catch (err) {
+        state.lastSyncMessage = `Error al guardar evento sanitario: ${err?.message || err}`;
+        await renderShell();
+      }
     });
 
     return;
