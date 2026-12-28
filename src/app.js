@@ -488,7 +488,12 @@ function buildAnimalDiffSummary(beforeRow, afterPatch) {
   return changes;
 }
 
-async function persistAuditLogbookEntry(animalId, changes, actorId, { title = 'Cambios en ficha del animal', photoUrl = null, category = 'edición' } = {}) {
+async function persistAuditLogbookEntry(
+  animalId,
+  changes,
+  actorId,
+  { title = 'Cambios en ficha del animal', photoUrl = null, category = 'edición' } = {}
+) {
   if (!animalId || (!changes.length && !photoUrl)) return;
   const details = changes.join(' · ') || 'Control fotográfico';
   const entry = appendAuditEntry(animalId, {
@@ -510,7 +515,7 @@ async function persistAuditLogbookEntry(animalId, changes, actorId, { title = 'C
       event_at: entry.event_at,
       created_by: actorId || null
     };
-    if (photoUrl) payload.photo_url = photoUrl;
+    if (photoUrl && !photoUrl.startsWith('data:')) payload.photo_url = photoUrl;
     await supabase.from('animal_logbook').insert(payload);
   } catch {
     // Fallback silencioso si animal_logbook no existe o no tiene photo_url
@@ -640,7 +645,10 @@ function enrichProfileWithAudit(profile) {
   const remoteEntries = Array.isArray(profile.logbook) ? profile.logbook : [];
 
   const seen = new Set(
-    remoteEntries.map((e) => `${e.category || ''}|${e.title || ''}|${e.details || ''}|${String(e.event_at || '').slice(0, 16)}`)
+    remoteEntries.map(
+      (e) =>
+        `${e.category || ''}|${e.title || ''}|${e.details || ''}|${String(e.event_at || '').slice(0, 16)}`
+    )
   );
   const merged = [...remoteEntries];
   for (const le of localEntries) {
@@ -652,6 +660,21 @@ function enrichProfileWithAudit(profile) {
   }
   merged.sort((a, b) => new Date(b.event_at || 0) - new Date(a.event_at || 0));
 
+  const localPhotos = localEntries
+    .filter((e) => e?.photo_url)
+    .map((e, idx) => ({
+      id: e.id || `local-photo-${idx}`,
+      photo_url: e.photo_url,
+      note: e.details || e.title || 'Control post-tratamiento',
+      created_at: e.event_at
+    }));
+  const remotePhotos = Array.isArray(profile.photos) ? profile.photos : [];
+  const photoUrls = new Set(remotePhotos.map((p) => p?.photo_url || p?.url).filter(Boolean));
+  const mergedPhotos = [
+    ...remotePhotos,
+    ...localPhotos.filter((p) => !photoUrls.has(p.photo_url))
+  ];
+
   const calving = computeCalvingInfo(profile.animal);
   return {
     ...profile,
@@ -660,103 +683,103 @@ function enrichProfileWithAudit(profile) {
       estimated_calving_date: profile.animal.expected_calving_date || calving.estimatedDate,
       calving_days_left: calving.daysLeft
     },
-    logbook: merged
+    logbook: merged,
+    photos: mergedPhotos
   };
 }
 
 function enhanceLogbookDrawerWithPhotos() {
   const profile = state.selectedAnimalProfile;
-  if (!profile?.animal?.id || state.selectedAnimalTab !== 'logbook') return;
+  if (!profile?.animal?.id) return;
 
   const animalId = profile.animal.id;
   const canWriteHerd = can('herd.write');
   const logbookEntries = Array.isArray(profile.logbook) ? profile.logbook : [];
+  const photoEntries = logbookEntries.filter((e) => e?.photo_url);
 
-  const drawer =
-    document.getElementById('herd-drawer') ||
-    document.querySelector('[data-herd-tab="logbook"]')?.closest('section,div[style*="border"]');
-
+  const drawer = document.getElementById('herd-drawer');
   if (!drawer) return;
 
-  // Añadir formulario de control fotográfico post-tratamiento si no existe
-  if (canWriteHerd && !document.getElementById('followup-photo-form')) {
-    const formHtml = `
-      <form
-        id="followup-photo-form"
-        style="margin-top:12px;padding:12px;border:1px solid #bbf7d0;border-radius:8px;background:#f0fdf4;display:flex;flex-wrap:wrap;gap:8px;align-items:end;"
-      >
-        <label style="flex:1;min-width:190px;display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:700;color:#14532d;">
-          Nota de control post-tratamiento
-          <input
-            name="followup_note"
-            type="text"
-            required
-            placeholder="Ej. Día 2: bajó hinchazón en miembro delantero"
-            style="padding:7px 9px;border:1px solid #86efac;border-radius:6px;background:#fff;"
-          />
-        </label>
-        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:700;color:#14532d;">
-          Foto evolución
-          <input
-            name="followup_photo"
-            type="file"
-            accept="image/*"
-            capture="environment"
-            required
-            style="padding:5px 7px;border:1px solid #86efac;border-radius:6px;background:#fff;font-size:11.5px;"
-          />
-        </label>
-        <button
-          type="submit"
-          style="padding:8px 12px;background:#166534;color:#fff;border:none;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;"
-        >
-          + Guardar foto control
-        </button>
-      </form>
-    `;
-    drawer.insertAdjacentHTML('beforeend', formHtml);
-  }
+  const cardContainer =
+    drawer.querySelector('div[style*="border: 2px solid"], div[style*="border:2px solid"]') ||
+    drawer;
 
-  // Renderizar miniaturas en las entradas de bitácora que tengan photo_url
-  const photoEntries = logbookEntries.filter((e) => e?.photo_url);
-  if (photoEntries.length) {
-    const candidates = Array.from(drawer.querySelectorAll('div, li')).filter((el) => {
-      const text = (el.textContent || '').trim();
-      return (
-        text.length > 0 &&
-        text.length < 400 &&
-        el.children.length <= 4 &&
-        !el.querySelector('form') &&
-        !el.hasAttribute('data-photo-enhanced')
-      );
-    });
+  if (state.selectedAnimalTab === 'logbook') {
+    const oldStrip = document.getElementById('followup-photo-strip');
+    if (oldStrip) oldStrip.remove();
 
-    for (const entry of photoEntries) {
-      const matchEl = candidates.find((el) =>
-        el.textContent.includes(entry.title)
-      );
-      if (!matchEl) continue;
-      matchEl.setAttribute('data-photo-enhanced', '1');
-      const caption = `${entry.title} — ${entry.details || ''}`;
-      matchEl.insertAdjacentHTML(
-        'beforeend',
-        `
-          <div style="margin-top:6px;">
-            <img
-              src="${escapeHtml(entry.photo_url)}"
-              alt="${escapeHtml(entry.title)}"
-              data-logbook-photo-url="${escapeHtml(entry.photo_url)}"
-              data-logbook-photo-caption="${escapeHtml(caption)}"
-              title="Clic para ampliar foto de control"
-              style="width:88px;height:66px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:zoom-in;"
-            />
+    if (photoEntries.length) {
+      const stripHtml = `
+        <div id="followup-photo-strip" style="margin-top:12px;padding:10px;border:1px solid #d1d5db;border-radius:8px;background:#f8fafc;">
+          <div style="font-size:12px;font-weight:700;color:#14532d;margin-bottom:8px;">
+            Fotos de control post-tratamiento (${photoEntries.length})
           </div>
-        `
-      );
+          <div style="display:flex;flex-wrap:wrap;gap:10px;">
+            ${photoEntries
+              .map((entry) => {
+                const caption = `${entry.title || 'Control'} — ${entry.details || ''}`;
+                return `
+                  <figure style="margin:0;width:120px;display:flex;flex-direction:column;gap:4px;">
+                    <img
+                      src="${escapeHtml(entry.photo_url)}"
+                      alt="${escapeHtml(entry.title || 'Control')}"
+                      data-logbook-photo-url="${escapeHtml(entry.photo_url)}"
+                      data-logbook-photo-caption="${escapeHtml(caption)}"
+                      title="Clic para ampliar"
+                      style="width:120px;height:86px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:zoom-in;"
+                    />
+                    <figcaption style="font-size:10.5px;color:#334155;line-height:1.25;">
+                      ${escapeHtml(entry.details || entry.title || '')}
+                    </figcaption>
+                  </figure>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `;
+      cardContainer.insertAdjacentHTML('beforeend', stripHtml);
+    }
+
+    if (canWriteHerd && !document.getElementById('followup-photo-form')) {
+      const formHtml = `
+        <form
+          id="followup-photo-form"
+          style="margin-top:12px;padding:12px;border:1px solid #bbf7d0;border-radius:8px;background:#f0fdf4;display:flex;flex-wrap:wrap;gap:8px;align-items:end;"
+        >
+          <label style="flex:1;min-width:190px;display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:700;color:#14532d;">
+            Nota de control post-tratamiento
+            <input
+              name="followup_note"
+              type="text"
+              required
+              placeholder="Ej. Día 2: bajó hinchazón en miembro delantero"
+              style="padding:7px 9px;border:1px solid #86efac;border-radius:6px;background:#fff;"
+            />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:700;color:#14532d;">
+            Foto evolución
+            <input
+              name="followup_photo"
+              type="file"
+              accept="image/*"
+              capture="environment"
+              required
+              style="padding:5px 7px;border:1px solid #86efac;border-radius:6px;background:#fff;font-size:11.5px;"
+            />
+          </label>
+          <button
+            type="submit"
+            style="padding:8px 12px;background:#166534;color:#fff;border:none;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;"
+          >
+            + Guardar foto control
+          </button>
+        </form>
+      `;
+      cardContainer.insertAdjacentHTML('beforeend', formHtml);
     }
   }
 
-  // Enganchar lightbox en fotos de bitácora
   drawer.querySelectorAll('[data-logbook-photo-url]').forEach((img) => {
     img.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -768,11 +791,11 @@ function enhanceLogbookDrawerWithPhotos() {
     });
   });
 
-  // Enganchar envío de foto de control post-tratamiento
   const followupForm = document.getElementById('followup-photo-form');
   followupForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!canWriteHerd) return;
+
     const fd = new FormData(e.currentTarget);
     const note = String(fd.get('followup_note') || '').trim();
     const file = fd.get('followup_photo');
@@ -792,17 +815,39 @@ function enhanceLogbookDrawerWithPhotos() {
         actorId: state.session?.user?.id || null
       });
       const photoUrl = extractPhotoUrl(uploadRes);
-      await persistAuditLogbookEntry(
-        animalId,
-        [note],
-        state.session?.user?.id || null,
-        {
-          title: 'Control post-tratamiento (foto)',
-          photoUrl,
-          category: 'salud'
-        }
-      );
-      state.lastSyncMessage = 'Foto de control guardada en la bitácora.';
+
+      if (!photoUrl) {
+        const reader = new FileReader();
+        const dataUrl = await new Promise((resolve) => {
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(file);
+        });
+        await persistAuditLogbookEntry(
+          animalId,
+          [note, 'Vista local (revisar bucket/URL pública)'],
+          state.session?.user?.id || null,
+          {
+            title: 'Control post-tratamiento (foto)',
+            photoUrl: dataUrl,
+            category: 'salud'
+          }
+        );
+        state.lastSyncMessage = 'Foto guardada en vista local; verifica el retorno de URL en uploadAnimalPhoto.';
+      } else {
+        await persistAuditLogbookEntry(
+          animalId,
+          [note],
+          state.session?.user?.id || null,
+          {
+            title: 'Control post-tratamiento (foto)',
+            photoUrl,
+            category: 'salud'
+          }
+        );
+        state.lastSyncMessage = 'Foto de control guardada en la bitácora.';
+      }
+
       await openAnimalProfile(animalId, 'logbook');
     } catch (err) {
       state.lastSyncMessage = `No se pudo subir la foto de control: ${err?.message || err}`;
