@@ -47,6 +47,8 @@ const CATEGORIES_STORAGE_KEY = 'sanmateo_animal_categories_v1';
 const PREGNANCY_META_STORAGE_KEY = 'sanmateo_pregnancy_meta_v1';
 const AUDIT_LOG_STORAGE_KEY = 'sanmateo_animal_audit_log_v1';
 const GESTATION_DAYS = 283;
+const ANIMAL_PHOTOS_BUCKET_BASE =
+  'https://drsckrzbuwtfqayceqrd.supabase.co/storage/v1/object/public/animal-photos/';
 
 const MODULES = [
   {
@@ -302,17 +304,28 @@ function saveAuditLog(map) {
   saveJsonStorage(AUDIT_LOG_STORAGE_KEY, map);
 }
 
+function resolvePhotoUrlFromRecord(record) {
+  if (!record) return null;
+  if (typeof record === 'string') return record;
+  const direct =
+    record.photo_url ||
+    record.public_url ||
+    record.publicUrl ||
+    record.url ||
+    record.signedUrl ||
+    record.image_url ||
+    record.photoUrl ||
+    null;
+  if (direct) return direct;
+  const storagePath = record.storage_path || record.path || null;
+  if (storagePath) {
+    return `${ANIMAL_PHOTOS_BUCKET_BASE}${String(storagePath).replace(/^animal-photos\//, '')}`;
+  }
+  return null;
+}
+
 function extractPhotoUrl(uploadResult) {
-  if (!uploadResult) return null;
-  if (typeof uploadResult === 'string') return uploadResult;
-  return (
-    uploadResult.url ||
-    uploadResult.publicUrl ||
-    uploadResult.public_url ||
-    uploadResult.photo_url ||
-    uploadResult.signedUrl ||
-    null
-  );
+  return resolvePhotoUrlFromRecord(uploadResult);
 }
 
 function getAnimalKey(row) {
@@ -518,7 +531,7 @@ async function persistAuditLogbookEntry(
     if (photoUrl && !photoUrl.startsWith('data:')) payload.photo_url = photoUrl;
     await supabase.from('animal_logbook').insert(payload);
   } catch {
-    // Fallback silencioso si animal_logbook no existe o no tiene photo_url
+    // Fallback silencioso si animal_logbook no existe en el esquema
   }
   return entry;
 }
@@ -582,7 +595,7 @@ async function fetchAnimalHealthLogbook(animalId) {
             category: 'salud',
             title: `${baseTitle}${urgTag}`,
             details: details || 'Aplicación registrada',
-            photo_url: app.photo_url || ev.photo_url || null,
+            photo_url: resolvePhotoUrlFromRecord(app) || resolvePhotoUrlFromRecord(ev),
             event_at: eventAt
           });
         }
@@ -626,7 +639,7 @@ async function fetchAnimalHealthLogbook(animalId) {
       category: 'salud',
       title: `${baseTitle}${urgTag}`,
       details,
-      photo_url: payload.photo_url || ev.photo_url || null,
+      photo_url: resolvePhotoUrlFromRecord(payload) || resolvePhotoUrlFromRecord(ev),
       event_at: ev.event_date
         ? `${String(ev.event_date).slice(0, 10)}T12:00:00.000Z`
         : op.created_at || new Date().toISOString()
@@ -636,13 +649,31 @@ async function fetchAnimalHealthLogbook(animalId) {
   return entries;
 }
 
+async function fetchAnimalPhotosRows(animalId) {
+  if (!animalId || !navigator.onLine) return [];
+  try {
+    const { data, error } = await supabase
+      .from('animal_photos')
+      .select('id, client_id, animal_id, storage_path, public_url, taken_at, note, created_at')
+      .eq('animal_id', animalId)
+      .order('created_at', { ascending: false });
+    if (error || !Array.isArray(data)) return [];
+    return data;
+  } catch {
+    return [];
+  }
+}
+
 function enrichProfileWithAudit(profile) {
   if (!profile?.animal?.id) return profile;
   const animalId = profile.animal.id;
   const localEntries = Array.isArray(state.auditLogByAnimal[animalId])
     ? state.auditLogByAnimal[animalId]
     : [];
-  const remoteEntries = Array.isArray(profile.logbook) ? profile.logbook : [];
+  const remoteEntries = (Array.isArray(profile.logbook) ? profile.logbook : []).map((e) => ({
+    ...e,
+    photo_url: resolvePhotoUrlFromRecord(e)
+  }));
 
   const seen = new Set(
     remoteEntries.map(
@@ -655,23 +686,33 @@ function enrichProfileWithAudit(profile) {
     const sig = `${le.category || ''}|${le.title || ''}|${le.details || ''}|${String(le.event_at || '').slice(0, 16)}`;
     if (!seen.has(sig)) {
       seen.add(sig);
-      merged.push(le);
+      merged.push({
+        ...le,
+        photo_url: resolvePhotoUrlFromRecord(le)
+      });
     }
   }
   merged.sort((a, b) => new Date(b.event_at || 0) - new Date(a.event_at || 0));
 
+  const remotePhotos = (Array.isArray(profile.photos) ? profile.photos : []).map((p) => ({
+    ...p,
+    photo_url: resolvePhotoUrlFromRecord(p),
+    note: p?.note || p?.caption || 'Foto del animal',
+    created_at: p?.created_at || p?.taken_at || null
+  }));
+
   const localPhotos = localEntries
-    .filter((e) => e?.photo_url)
     .map((e, idx) => ({
       id: e.id || `local-photo-${idx}`,
-      photo_url: e.photo_url,
+      photo_url: resolvePhotoUrlFromRecord(e),
       note: e.details || e.title || 'Control post-tratamiento',
       created_at: e.event_at
-    }));
-  const remotePhotos = Array.isArray(profile.photos) ? profile.photos : [];
-  const photoUrls = new Set(remotePhotos.map((p) => p?.photo_url || p?.url).filter(Boolean));
+    }))
+    .filter((p) => Boolean(p.photo_url));
+
+  const photoUrls = new Set(remotePhotos.map((p) => p.photo_url).filter(Boolean));
   const mergedPhotos = [
-    ...remotePhotos,
+    ...remotePhotos.filter((p) => Boolean(p.photo_url)),
     ...localPhotos.filter((p) => !photoUrls.has(p.photo_url))
   ];
 
@@ -695,7 +736,23 @@ function enhanceLogbookDrawerWithPhotos() {
   const animalId = profile.animal.id;
   const canWriteHerd = can('herd.write');
   const logbookEntries = Array.isArray(profile.logbook) ? profile.logbook : [];
-  const photoEntries = logbookEntries.filter((e) => e?.photo_url);
+  const profilePhotos = Array.isArray(profile.photos) ? profile.photos : [];
+
+  const logPhotoEntries = logbookEntries
+    .map((e) => ({ ...e, photo_url: resolvePhotoUrlFromRecord(e) }))
+    .filter((e) => Boolean(e.photo_url));
+
+  const seenUrls = new Set(logPhotoEntries.map((e) => e.photo_url));
+  const extraGalleryEntries = profilePhotos
+    .map((p) => ({
+      id: p.id,
+      title: 'Foto del animal',
+      details: p.note || 'Foto registrada',
+      photo_url: resolvePhotoUrlFromRecord(p)
+    }))
+    .filter((p) => p.photo_url && !seenUrls.has(p.photo_url));
+
+  const photoEntries = [...logPhotoEntries, ...extraGalleryEntries];
 
   const drawer = document.getElementById('herd-drawer');
   if (!drawer) return;
@@ -1481,11 +1538,32 @@ async function openAnimalProfile(animalId, tab = 'logbook') {
   await renderShell();
 
   try {
-    const rawProfile = await getAnimalProfile(supabase, animalId);
-    const healthEntries = await fetchAnimalHealthLogbook(animalId);
+    let rawProfile = null;
+    try {
+      rawProfile = await getAnimalProfile(supabase, animalId);
+    } catch {
+      const { data: animalRow } = await supabase
+        .from('animals')
+        .select('*')
+        .eq('id', animalId)
+        .maybeSingle();
+      rawProfile = { animal: animalRow || { id: animalId }, logbook: [], photos: [], weanings: [], offspring: [] };
+    }
+
+    const [healthEntries, photoRows] = await Promise.all([
+      fetchAnimalHealthLogbook(animalId),
+      fetchAnimalPhotosRows(animalId)
+    ]);
+
+    const mergedPhotos = [
+      ...(Array.isArray(rawProfile?.photos) ? rawProfile.photos : []),
+      ...photoRows
+    ];
+
     const mergedProfile = {
       ...rawProfile,
-      logbook: [...(rawProfile?.logbook || []), ...healthEntries]
+      logbook: [...(rawProfile?.logbook || []), ...healthEntries],
+      photos: mergedPhotos
     };
     state.selectedAnimalProfile = enrichProfileWithAudit(mergedProfile);
   } catch (err) {
