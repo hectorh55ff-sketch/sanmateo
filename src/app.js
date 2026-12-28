@@ -500,6 +500,117 @@ async function persistAuditLogbookEntry(animalId, changes, actorId) {
   return entry;
 }
 
+async function fetchAnimalHealthLogbook(animalId) {
+  if (!animalId) return [];
+
+  const typeLabels = {
+    vacuna: 'Vacunación',
+    palpacion: 'Palpación',
+    servicio: 'Servicio / Reproducción',
+    tratamiento: 'Tratamiento',
+    visita_vet: 'Visita veterinaria'
+  };
+
+  const entries = [];
+  const seenKeys = new Set();
+
+  if (navigator.onLine) {
+    try {
+      const { data: apps, error: appsErr } = await supabase
+        .from('health_applications')
+        .select('*')
+        .eq('animal_id', animalId)
+        .order('created_at', { ascending: false });
+
+      if (!appsErr && Array.isArray(apps) && apps.length > 0) {
+        const eventIds = Array.from(new Set(apps.map((a) => a.event_id).filter(Boolean)));
+        let eventsById = new Map();
+
+        if (eventIds.length > 0) {
+          const { data: events, error: evErr } = await supabase
+            .from('health_events')
+            .select('*')
+            .in('id', eventIds);
+          if (!evErr && Array.isArray(events)) {
+            eventsById = new Map(events.map((e) => [String(e.id), e]));
+          }
+        }
+
+        for (const app of apps) {
+          const ev = eventsById.get(String(app.event_id)) || {};
+          const baseTitle = typeLabels[ev.event_type] || ev.event_type || 'Evento sanitario';
+          const urgTag = app.is_emergency || ev.is_emergency ? ' [URG]' : '';
+          const product = ev.product_name || '';
+          const dose = app.dose_applied || ev.dose_notes || '';
+          const vet = ev.vet_name ? `Vet: ${ev.vet_name}` : '';
+          const details = [product, dose, vet, app.observations || ev.notes]
+            .filter(Boolean)
+            .join(' · ');
+          const eventAt = ev.event_date
+            ? `${String(ev.event_date).slice(0, 10)}T12:00:00.000Z`
+            : app.created_at;
+
+          const dedupKey = app.client_id || `app-${app.id}`;
+          if (seenKeys.has(dedupKey)) continue;
+          seenKeys.add(dedupKey);
+
+          entries.push({
+            id: `health-app-${app.id}`,
+            category: 'salud',
+            title: `${baseTitle}${urgTag}`,
+            details: details || 'Aplicación registrada',
+            event_at: eventAt
+          });
+        }
+      }
+    } catch {
+      // Si falla la consulta remota, se conserva el respaldo de cola local
+    }
+  }
+
+  const pendingEventByClientId = new Map(
+    state.pendingOps
+      .filter((op) => op.table === 'health_events' && op.payload?.client_id)
+      .map((op) => [String(op.payload.client_id), op.payload])
+  );
+
+  for (const op of state.pendingOps) {
+    if (op.table !== 'health_applications') continue;
+    const payload = op.payload || {};
+    if (String(payload.animal_id || '') !== String(animalId)) continue;
+
+    const dedupKey = payload.client_id || `queue-${op.id}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+
+    const ev = payload._pending_event_client_id
+      ? pendingEventByClientId.get(String(payload._pending_event_client_id)) || {}
+      : {};
+    const baseTitle = typeLabels[ev.event_type] || ev.event_type || 'Evento sanitario';
+    const urgTag = payload.is_emergency || ev.is_emergency ? ' [URG]' : '';
+    const details = [
+      ev.product_name || '',
+      payload.dose_applied || ev.dose_notes || '',
+      payload.observations || ev.notes || '',
+      'Pendiente sync'
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    entries.push({
+      id: `health-queue-${op.id}`,
+      category: 'salud',
+      title: `${baseTitle}${urgTag}`,
+      details,
+      event_at: ev.event_date
+        ? `${String(ev.event_date).slice(0, 10)}T12:00:00.000Z`
+        : op.created_at || new Date().toISOString()
+    });
+  }
+
+  return entries;
+}
+
 function enrichProfileWithAudit(profile) {
   if (!profile?.animal?.id) return profile;
   const animalId = profile.animal.id;
@@ -1159,7 +1270,12 @@ async function openAnimalProfile(animalId, tab = 'logbook') {
 
   try {
     const rawProfile = await getAnimalProfile(supabase, animalId);
-    state.selectedAnimalProfile = enrichProfileWithAudit(rawProfile);
+    const healthEntries = await fetchAnimalHealthLogbook(animalId);
+    const mergedProfile = {
+      ...rawProfile,
+      logbook: [...(rawProfile?.logbook || []), ...healthEntries]
+    };
+    state.selectedAnimalProfile = enrichProfileWithAudit(mergedProfile);
   } catch (err) {
     state.lastSyncMessage = `No se pudo cargar la bitácora: ${err?.message || err}`;
     state.selectedAnimalProfile = null;
