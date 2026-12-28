@@ -1,469 +1,331 @@
 import { enqueueOperation } from '../../core/offlineQueue.js';
 
-export async function listAnimals(supabase, { status = 'activo' } = {}) {
-  let query = supabase.from('animals').select('*').order('code', { ascending: true });
-  if (status && status !== 'todos') {
-    query = query.eq('status', status);
+export const GESTATION_DAYS = 283;
+
+export const VACCINE_PROTOCOLS = [
+  {
+    id: 'aftosa_vacas',
+    label: 'Fiebre Aftosa (Vacas / Ordeño)',
+    targetGroup: 'cow',
+    productName: 'Vacuna Antiaftosa Oleosa',
+    doseNotes: '2 mL SC / IM por animal',
+    withdrawalMilkDays: 0,
+    withdrawalMeatDays: 30
+  },
+  {
+    id: 'reproductiva_toros',
+    label: 'Reproductiva / IBR-DVB-Lepto (Toros)',
+    targetGroup: 'bull',
+    productName: 'Vacuna Reproductiva Bovina',
+    doseNotes: '5 mL IM por animal',
+    withdrawalMilkDays: 0,
+    withdrawalMeatDays: 21
+  },
+  {
+    id: 'clostridiales_novillos',
+    label: 'Triple / Clostridiales (Novillos / Novillas)',
+    targetGroup: 'heifer_steer',
+    productName: 'Bacterina Clostridial Polivalente',
+    doseNotes: '5 mL SC por animal',
+    withdrawalMilkDays: 0,
+    withdrawalMeatDays: 21
+  },
+  {
+    id: 'neumo_crias',
+    label: 'Neumoenteritis / Refuerzo (Becerras / Becerros)',
+    targetGroup: 'calf',
+    productName: 'Vacuna Neumoentérica Bovina',
+    doseNotes: '2 mL SC por animal',
+    withdrawalMilkDays: 0,
+    withdrawalMeatDays: 21
   }
-  const { data, error } = await query;
+];
+
+export function classifyAnimalGroup(animal = {}) {
+  const cat = String(animal.category || '').toLowerCase();
+  const sex = String(animal.sex || '').toUpperCase();
+
+  if (
+    cat.includes('cría') ||
+    cat.includes('cria') ||
+    cat.includes('becerr') ||
+    cat.includes('terner')
+  ) {
+    return 'calf';
+  }
+  if (cat.includes('toro') || (sex === 'M' && !cat.includes('novill') && !cat.includes('maut'))) {
+    return 'bull';
+  }
+  if (
+    cat.includes('novill') ||
+    cat.includes('maut') ||
+    cat.includes('levante') ||
+    cat.includes('vacona')
+  ) {
+    return 'heifer_steer';
+  }
+  return 'cow';
+}
+
+export function getAnimalGroupLabel(group) {
+  const labels = {
+    all: 'Todos los activos',
+    cow: 'Vacas / Ordeño',
+    bull: 'Toros',
+    heifer_steer: 'Novillos / Novillas / Mautes',
+    calf: 'Becerras / Becerros / Crías'
+  };
+  return labels[group] || 'Todos los activos';
+}
+
+export function addDaysToIsoDate(isoDate, days) {
+  const numDays = Number(days);
+  if (!isoDate || !Number.isFinite(numDays) || numDays <= 0) return null;
+  const base = new Date(`${String(isoDate).slice(0, 10)}T12:00:00.000Z`);
+  if (!Number.isFinite(base.getTime())) return null;
+  base.setUTCDate(base.getUTCDate() + Math.round(numDays));
+  return base.toISOString().slice(0, 10);
+}
+
+export function computeExpectedCalvingDate(eventDate, gestationMonths) {
+  const months = Number(gestationMonths);
+  if (!eventDate || !Number.isFinite(months) || months < 0) return null;
+  const remainingDays = Math.max(0, Math.round(GESTATION_DAYS - months * 30.4375));
+  return addDaysToIsoDate(eventDate, remainingDays);
+}
+
+export async function listHealthEvents(supabase, { limit = 100 } = {}) {
+  const { data, error } = await supabase
+    .from('health_events')
+    .select('*')
+    .order('event_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(limit);
   if (error) throw error;
   return data || [];
 }
 
-export async function saveAnimal(
-  supabase,
-  {
-    code,
-    name = null,
-    sex,
-    category,
-    breed = null,
-    reproductiveStatus = 'vacia',
-    birthDate = null,
-    birthWeightKg = null,
-    lastWeightKg = null,
-    originType = 'born_on_farm',
-    acquisitionPriceUsd = null,
-    acquisitionPriceVes = null,
-    damId = null,
-    sireId = null,
-    actorId,
-    channel,
-    isOnline
-  }
-) {
-  const now = new Date().toISOString();
-  const initialWeight =
-    lastWeightKg !== null && lastWeightKg !== ''
-      ? Number(lastWeightKg)
-      : birthWeightKg !== null && birthWeightKg !== ''
-        ? Number(birthWeightKg)
-        : null;
-
-  const row = {
-    client_id: crypto.randomUUID(),
-    code: code.trim().toUpperCase(),
-    name: name || null,
-    sex,
-    category,
-    breed: breed || null,
-    status: 'activo',
-    reproductive_status: reproductiveStatus,
-    birth_date: birthDate || null,
-    birth_weight_kg: birthWeightKg !== null && birthWeightKg !== '' ? Number(birthWeightKg) : null,
-    origin_type: originType || 'born_on_farm',
-    acquisition_price_usd:
-      acquisitionPriceUsd !== null && acquisitionPriceUsd !== '' ? Number(acquisitionPriceUsd) : null,
-    acquisition_price_ves:
-      acquisitionPriceVes !== null && acquisitionPriceVes !== '' ? Number(acquisitionPriceVes) : null,
-    dam_id: damId || null,
-    sire_id: sireId || null,
-    last_weight_kg: initialWeight,
-    last_weight_at: initialWeight != null ? now : null,
-    created_by: actorId
-  };
-
-  if (!isOnline) {
-    return enqueueOperation({
-      module: 'herd',
-      table: 'animals',
-      action: 'insert',
-      deviceChannel: channel,
-      payload: row
-    });
-  }
-
-  const { data, error } = await supabase.from('animals').insert(row).select().single();
-  if (error) throw error;
-
-  if (initialWeight != null) {
-    await supabase.from('weighings').insert({
-      client_id: crypto.randomUUID(),
-      animal_id: data.id,
-      weight_kg: initialWeight,
-      weighed_at: birthDate ? `${birthDate}T12:00:00.000Z` : now,
-      method: 'bascula',
-      notes: originType === 'born_on_farm' ? 'Peso de nacimiento / ingreso' : 'Peso inicial de compra',
-      recorded_by: actorId
-    });
-  }
-
-  return data;
-}
-
-export async function recordWeighing(
-  supabase,
-  { animalId, weightKg, method = 'bascula', notes = null, actorId, channel, isOnline }
-) {
-  const now = new Date().toISOString();
-  const row = {
-    client_id: crypto.randomUUID(),
-    animal_id: animalId,
-    weight_kg: Number(weightKg),
-    weighed_at: now,
-    method,
-    notes: notes || null,
-    recorded_by: actorId
-  };
-
-  if (!isOnline) {
-    return enqueueOperation({
-      module: 'herd',
-      table: 'weighings',
-      action: 'insert',
-      deviceChannel: channel,
-      payload: row
-    });
-  }
-
-  const { data, error } = await supabase.from('weighings').insert(row).select().single();
-  if (error) throw error;
-
-  await supabase
-    .from('animals')
-    .update({ last_weight_kg: Number(weightKg), last_weight_at: now, updated_at: now })
-    .eq('id', animalId);
-
-  return data;
-}
-
-export async function recordWeaning(
-  supabase,
-  {
-    animalId,
-    weaningDate,
-    weaningWeightKg = null,
-    weaningAgeDays = null,
-    priceUsd = null,
-    priceVes = null,
-    priceType = 'estimated_market',
-    destinationPaddockId = null,
-    destinationLot = null,
-    notes = null,
-    actorId,
-    channel,
-    isOnline
-  }
-) {
-  const cleanWeight =
-    weaningWeightKg !== null && weaningWeightKg !== '' && Number.isFinite(Number(weaningWeightKg))
-      ? Number(weaningWeightKg)
-      : null;
-  const cleanAgeDays =
-    weaningAgeDays !== null && weaningAgeDays !== '' && Number.isFinite(Number(weaningAgeDays))
-      ? Number(weaningAgeDays)
-      : null;
-  const cleanPriceUsd =
-    priceUsd !== null && priceUsd !== '' && Number.isFinite(Number(priceUsd))
-      ? Number(priceUsd)
-      : null;
-  const cleanPriceVes =
-    priceVes !== null && priceVes !== '' && Number.isFinite(Number(priceVes))
-      ? Number(priceVes)
-      : null;
-
-  const combinedNotes =
-    [destinationLot ? `Destino: ${destinationLot}` : null, notes || null]
-      .filter(Boolean)
-      .join(' · ') || null;
-
-  const row = {
-    client_id: crypto.randomUUID(),
-    animal_id: animalId,
-    weaning_date: weaningDate,
-    weaning_weight_kg: cleanWeight,
-    weaning_age_days: cleanAgeDays,
-    price_usd: cleanPriceUsd,
-    price_ves: cleanPriceVes,
-    price_type: priceType,
-    destination_paddock_id: destinationPaddockId || null,
-    notes: combinedNotes,
-    created_by: actorId
-  };
-
-  if (!isOnline) {
-    return enqueueOperation({
-      module: 'herd',
-      table: 'animal_weanings',
-      action: 'insert',
-      deviceChannel: channel,
-      payload: row
-    });
-  }
-
-  let { data, error } = await supabase.from('animal_weanings').insert(row).select().single();
-
-  // Respaldo si la tabla no tiene destination_paddock_id o notes
-  if (error && /column/i.test(error.message || '')) {
-    const fallbackRow = {
-      client_id: row.client_id,
-      animal_id: row.animal_id,
-      weaning_date: row.weaning_date,
-      weaning_weight_kg: row.weaning_weight_kg,
-      weaning_age_days: row.weaning_age_days,
-      price_usd: row.price_usd,
-      price_ves: row.price_ves,
-      price_type: row.price_type,
-      created_by: row.created_by
-    };
-    const retry = await supabase.from('animal_weanings').insert(fallbackRow).select().single();
-    data = retry.data;
-    error = retry.error;
-  }
-
-  if (error) throw error;
-
-  // Actualiza peso/estado del animal destetado si aplica (sin romper si falla)
-  const animalPatch = { updated_at: new Date().toISOString() };
-  if (cleanWeight != null) {
-    animalPatch.last_weight_kg = cleanWeight;
-    animalPatch.last_weight_at = new Date().toISOString();
-  }
-  if (priceType === 'sold') {
-    animalPatch.status = 'vendido';
-  }
-  await supabase.from('animals').update(animalPatch).eq('id', animalId);
-
-  return data;
-}
-
-export async function setAnimalStatus(
-  supabase,
-  { animalId, status, isOnline }
-) {
-  const payload = {
-    id: animalId,
-    status,
-    updated_at: new Date().toISOString()
-  };
-
-  if (!isOnline) {
-    return enqueueOperation({
-      module: 'herd',
-      table: 'animals',
-      action: 'update',
-      payload
-    });
-  }
-
+export async function listHealthApplicationsByEvents(supabase, eventIds = []) {
+  const ids = Array.from(new Set((eventIds || []).filter(Boolean)));
+  if (!ids.length) return [];
   const { data, error } = await supabase
-    .from('animals')
-    .update({ status, updated_at: payload.updated_at })
-    .eq('id', animalId)
-    .select()
-    .single();
+    .from('health_applications')
+    .select('*')
+    .in('event_id', ids)
+    .order('created_at', { ascending: false });
   if (error) throw error;
-  return data;
+  return data || [];
 }
 
-export async function getAnimalProfile(supabase, animalId) {
-  const [
-    animalRes,
-    weighingsRes,
-    weaningsRes,
-    offspringRes,
-    healthRes,
-    financeRes,
-    photosRes,
-    logbookRes
-  ] = await Promise.allSettled([
-    supabase.from('animals').select('*').eq('id', animalId).single(),
-    supabase.from('weighings').select('*').eq('animal_id', animalId).order('weighed_at', { ascending: false }),
-    supabase.from('animal_weanings').select('*').eq('animal_id', animalId).order('weaning_date', { ascending: false }),
-    supabase
-      .from('animals')
-      .select('id, code, name, sex, category, status, birth_date, birth_weight_kg, last_weight_kg, origin_type')
-      .or(`dam_id.eq.${animalId},sire_id.eq.${animalId}`)
-      .order('birth_date', { ascending: false }),
-    supabase.from('health_applications').select('*, health_events(*)').eq('animal_id', animalId).order('created_at', { ascending: false }),
-    supabase.from('finance_transactions').select('*').eq('animal_id', animalId).order('tx_date', { ascending: false }),
-    supabase.from('animal_photos').select('*').eq('animal_id', animalId).order('taken_at', { ascending: false }),
-    supabase.from('animal_logbook_view').select('*').eq('animal_id', animalId).order('event_at', { ascending: false }).limit(100)
-  ]);
-
-  const animal = animalRes.status === 'fulfilled' ? animalRes.value.data : null;
-  if (!animal) {
-    throw animalRes.reason || animalRes.value?.error || new Error('Animal no encontrado.');
+export async function saveHealthRecord(
+  supabase,
+  {
+    eventType = 'vacuna',
+    scope = 'animal',
+    eventDate,
+    lotId = null,
+    vetName = null,
+    productName = null,
+    doseNotes = null,
+    doseApplied = null,
+    isEmergency = false,
+    withdrawalMilkDays = 0,
+    withdrawalMeatDays = 0,
+    notes = null,
+    animalIds = [],
+    palpationResult = null,
+    gestationMonths = null,
+    expectedCalvingDate = null,
+    actorId = null,
+    channel = 'web',
+    isOnline = true
   }
+) {
+  const cleanDate = eventDate || new Date().toISOString().slice(0, 10);
+  const cleanMilkDays = Math.max(0, Number(withdrawalMilkDays) || 0);
+  const cleanMeatDays = Math.max(0, Number(withdrawalMeatDays) || 0);
+  const cleanMonths =
+    gestationMonths !== null && gestationMonths !== '' && Number.isFinite(Number(gestationMonths))
+      ? Math.min(10, Math.max(0, Number(gestationMonths)))
+      : null;
 
-  const weighings = weighingsRes.status === 'fulfilled' ? weighingsRes.value.data || [] : [];
-  const ownWeanings = weaningsRes.status === 'fulfilled' ? weaningsRes.value.data || [] : [];
-  const rawOffspring = offspringRes.status === 'fulfilled' ? offspringRes.value.data || [] : [];
-  const healthApplications = healthRes.status === 'fulfilled' ? healthRes.value.data || [] : [];
-  const financeTx = financeRes.status === 'fulfilled' ? financeRes.value.data || [] : [];
-  const photos = photosRes.status === 'fulfilled' ? photosRes.value.data || [] : [];
-  const logbook = logbookRes.status === 'fulfilled' ? logbookRes.value.data || [] : [];
+  const computedCalvingDate =
+    expectedCalvingDate ||
+    (eventType === 'palpacion' && palpationResult === 'prenada' && cleanMonths != null
+      ? computeExpectedCalvingDate(cleanDate, cleanMonths)
+      : null);
 
-  const offspringCodeMap = new Map(rawOffspring.map((c) => [c.id, c.code || '']));
-  const weanedMap = new Map();
-  let offspringWeanings = [];
+  const normalizedScope =
+    scope === 'lot' || animalIds.length > 1 ? 'lot' : 'animal';
 
-  if (rawOffspring.length > 0) {
-    const offspringIds = rawOffspring.map((c) => c.id);
-    const { data: offWeanings } = await supabase
-      .from('animal_weanings')
-      .select('*')
-      .in('animal_id', offspringIds)
-      .order('weaning_date', { ascending: false });
+  const eventRow = {
+    client_id: crypto.randomUUID(),
+    event_date: cleanDate,
+    event_type: eventType,
+    scope: normalizedScope,
+    lot_id: lotId || null,
+    vet_name: vetName || null,
+    product_name: productName || null,
+    dose_notes: doseNotes || doseApplied || null,
+    is_emergency: Boolean(isEmergency),
+    withdrawal_milk_days: cleanMilkDays,
+    withdrawal_meat_days: cleanMeatDays,
+    notes: notes || null,
+    created_by: actorId || null
+  };
 
-    offspringWeanings = (offWeanings || []).map((w) => ({
-      ...w,
-      calf_code: offspringCodeMap.get(w.animal_id) || null
+  const milkUntil = addDaysToIsoDate(cleanDate, cleanMilkDays);
+  const meatUntil = addDaysToIsoDate(cleanDate, cleanMeatDays);
+
+  const buildApplicationsPayload = (eventId) =>
+    (animalIds || []).map((animalId) => ({
+      client_id: crypto.randomUUID(),
+      event_id: eventId,
+      animal_id: animalId,
+      palpation_result: eventType === 'palpacion' ? palpationResult || null : null,
+      gestation_months: eventType === 'palpacion' ? cleanMonths : null,
+      expected_calving_date:
+        eventType === 'palpacion' || eventType === 'servicio' ? computedCalvingDate : null,
+      dose_applied: doseApplied || doseNotes || null,
+      is_emergency: Boolean(isEmergency),
+      withdrawal_milk_until: milkUntil,
+      withdrawal_meat_until: meatUntil,
+      observations: notes || null,
+      recorded_by: actorId || null
     }));
-    offspringWeanings.forEach((w) => weanedMap.set(w.animal_id, w));
-  }
 
-  // Combina destetes propios y de crías vinculadas sin duplicar IDs
-  const weaningsById = new Map();
-  [...ownWeanings, ...offspringWeanings].forEach((w) => {
-    if (!weaningsById.has(w.id)) {
-      weaningsById.set(w.id, {
-        ...w,
-        calf_code: w.calf_code || (w.animal_id === animal.id ? animal.code : null)
-      });
-    }
-  });
-
-  // Solo animales con crías vinculadas muestran historial de destetes de camada
-  const weanings =
-    rawOffspring.length > 0
-      ? Array.from(weaningsById.values()).sort(
-          (a, b) => new Date(b.weaning_date || b.created_at || 0) - new Date(a.weaning_date || a.created_at || 0)
-        )
-      : [];
-
-  const offspring = rawOffspring
-    .map((c) => {
-      const weaningRecord = weanedMap.get(c.id) || null;
-      const ageDays = c.birth_date
-        ? Math.max(0, Math.round((Date.now() - new Date(c.birth_date).getTime()) / 86400000))
-        : null;
-      return {
-        ...c,
-        isWeaned: Boolean(weaningRecord),
-        weaningRecord,
-        ageDays
-      };
-    })
-    .sort((a, b) => {
-      if (a.isWeaned !== b.isWeaned) return a.isWeaned ? 1 : -1;
-      const ta = a.birth_date ? new Date(a.birth_date).getTime() : 0;
-      const tb = b.birth_date ? new Date(b.birth_date).getTime() : 0;
-      return tb - ta;
+  if (!isOnline) {
+    const eventOp = await enqueueOperation({
+      module: 'health',
+      table: 'health_events',
+      action: 'insert',
+      deviceChannel: channel,
+      payload: eventRow
     });
 
-  const weaningStats =
-    rawOffspring.length > 0
-      ? computeWeaningStats(animal, weighings, weanings)
-      : {
-          count: 0,
-          avgAgeDays: null,
-          avgWeightKg: null,
-          avgAdgKgDay: null,
-          avgPriceUsd: null,
-          totalPriceUsd: 0,
-          latest: ownWeanings[0] || null
-        };
+    const appOps = [];
+    for (const animalId of animalIds || []) {
+      const appPayload = {
+        client_id: crypto.randomUUID(),
+        _pending_event_client_id: eventRow.client_id,
+        event_id: null,
+        animal_id: animalId,
+        palpation_result: eventType === 'palpacion' ? palpationResult || null : null,
+        gestation_months: eventType === 'palpacion' ? cleanMonths : null,
+        expected_calving_date:
+          eventType === 'palpacion' || eventType === 'servicio' ? computedCalvingDate : null,
+        dose_applied: doseApplied || doseNotes || null,
+        is_emergency: Boolean(isEmergency),
+        withdrawal_milk_until: milkUntil,
+        withdrawal_meat_until: meatUntil,
+        observations: notes || null,
+        recorded_by: actorId || null
+      };
+      appOps.push(
+        await enqueueOperation({
+          module: 'health',
+          table: 'health_applications',
+          action: 'insert',
+          deviceChannel: channel,
+          payload: appPayload
+        })
+      );
+    }
 
-  return {
-    animal,
-    weighings,
-    ownWeanings,
-    weanings,
-    weaningStats,
-    offspring,
-    healthApplications,
-    financeTx,
-    photos,
-    logbook
-  };
-}
+    for (const animalId of animalIds || []) {
+      const patch = buildAnimalReproductivePatch({
+        eventType,
+        eventDate: cleanDate,
+        palpationResult,
+        gestationMonths: cleanMonths,
+        expectedCalvingDate: computedCalvingDate
+      });
+      if (patch) {
+        await enqueueOperation({
+          module: 'herd',
+          table: 'animals',
+          action: 'update',
+          deviceChannel: channel,
+          payload: { id: animalId, ...patch }
+        });
+      }
+    }
 
-export function computeWeaningStats(animal, weighings = [], weanings = []) {
-  if (!weanings.length) {
-    return {
-      count: 0,
-      avgAgeDays: null,
-      avgWeightKg: null,
-      avgAdgKgDay: null,
-      avgPriceUsd: null,
-      totalPriceUsd: 0,
-      latest: null
-    };
+    return { queued: true, eventOp, appOps, event: eventRow };
   }
 
-  const birthMs = animal?.birth_date ? new Date(animal.birth_date).getTime() : null;
-  const birthWeight =
-    animal?.birth_weight_kg != null
-      ? Number(animal.birth_weight_kg)
-      : weighings.length
-        ? Number(weighings[weighings.length - 1].weight_kg)
-        : null;
+  const { data: createdEvent, error: eventErr } = await supabase
+    .from('health_events')
+    .insert(eventRow)
+    .select()
+    .single();
+  if (eventErr) throw eventErr;
 
-  const enriched = weanings.map((w) => {
-    const weaningMs = w.weaning_date ? new Date(w.weaning_date).getTime() : null;
-    const computedDays =
-      w.weaning_age_days ??
-      (birthMs && weaningMs ? Math.max(0, Math.round((weaningMs - birthMs) / 86400000)) : null);
-    const weight = w.weaning_weight_kg != null ? Number(w.weaning_weight_kg) : null;
-    const adg =
-      computedDays && computedDays > 0 && weight != null && birthWeight != null
-        ? (weight - birthWeight) / computedDays
-        : null;
-    const priceUsd = w.price_usd != null ? Number(w.price_usd) : null;
-    const pricePerKgUsd = priceUsd != null && weight ? priceUsd / weight : null;
+  const applicationsPayload = buildApplicationsPayload(createdEvent.id);
+  let createdApplications = [];
+  if (applicationsPayload.length > 0) {
+    const { data: appsData, error: appsErr } = await supabase
+      .from('health_applications')
+      .insert(applicationsPayload)
+      .select();
+    if (appsErr) throw appsErr;
+    createdApplications = appsData || [];
+  }
 
-    return { ...w, computedDays, weight, adg, priceUsd, pricePerKgUsd };
-  });
-
-  const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+  for (const animalId of animalIds || []) {
+    const patch = buildAnimalReproductivePatch({
+      eventType,
+      eventDate: cleanDate,
+      palpationResult,
+      gestationMonths: cleanMonths,
+      expectedCalvingDate: computedCalvingDate
+    });
+    if (patch) {
+      await supabase.from('animals').update(patch).eq('id', animalId);
+    }
+  }
 
   return {
-    count: enriched.length,
-    avgAgeDays: avg(enriched.map((x) => x.computedDays).filter((v) => v != null)),
-    avgWeightKg: avg(enriched.map((x) => x.weight).filter((v) => v != null)),
-    avgAdgKgDay: avg(enriched.map((x) => x.adg).filter((v) => v != null)),
-    avgPriceUsd: avg(enriched.map((x) => x.priceUsd).filter((v) => v != null)),
-    totalPriceUsd: enriched.reduce((sum, x) => sum + (x.priceUsd || 0), 0),
-    latest: enriched[0]
+    queued: false,
+    event: createdEvent,
+    applications: createdApplications
   };
 }
 
-export async function uploadAnimalPhoto(
-  supabase,
-  { animalId, file, note = null, actorId }
-) {
-  const ext = file.name.split('.').pop() || 'jpg';
-  const path = `${animalId}/${Date.now()}.${ext}`;
-
-  const { error: uploadErr } = await supabase.storage
-    .from('animal-photos')
-    .upload(path, file, { upsert: false });
-  if (uploadErr) throw uploadErr;
-
-  const { data: urlData } = supabase.storage.from('animal-photos').getPublicUrl(path);
-  const publicUrl = urlData?.publicUrl || null;
+function buildAnimalReproductivePatch({
+  eventType,
+  eventDate,
+  palpationResult,
+  gestationMonths,
+  expectedCalvingDate
+}) {
   const now = new Date().toISOString();
-
-  const { data: photoRow, error: dbErr } = await supabase
-    .from('animal_photos')
-    .insert({
-      client_id: crypto.randomUUID(),
-      animal_id: animalId,
-      storage_path: path,
-      public_url: publicUrl,
-      taken_at: now,
-      note: note || null,
-      uploaded_by: actorId
-    })
-    .select()
-    .single();
-  if (dbErr) throw dbErr;
-
-  await supabase
-    .from('animals')
-    .update({ current_photo_url: publicUrl, updated_at: now })
-    .eq('id', animalId);
-
-  return photoRow;
+  if (eventType === 'servicio') {
+    return {
+      service_date: eventDate,
+      expected_calving_date:
+        expectedCalvingDate || addDaysToIsoDate(eventDate, GESTATION_DAYS),
+      updated_at: now
+    };
+  }
+  if (eventType === 'palpacion') {
+    if (palpationResult === 'prenada') {
+      return {
+        reproductive_status: 'prenada',
+        pregnancy_months: gestationMonths,
+        expected_calving_date:
+          expectedCalvingDate || computeExpectedCalvingDate(eventDate, gestationMonths),
+        updated_at: now
+      };
+    }
+    if (palpationResult === 'vacia') {
+      return {
+        reproductive_status: 'vacia',
+        pregnancy_months: null,
+        expected_calving_date: null,
+        updated_at: now
+      };
+    }
+  }
+  return null;
 }
