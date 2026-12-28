@@ -281,7 +281,13 @@ export async function saveHealthRecord(
       expectedCalvingDate: computedCalvingDate
     });
     if (patch) {
-      await supabase.from('animals').update(patch).eq('id', animalId);
+      const { error: updErr } = await supabase
+        .from('animals')
+        .update(patch)
+        .eq('id', animalId);
+      if (updErr) {
+        console.warn('No se pudo actualizar estado reproductivo del animal:', updErr.message);
+      }
     }
   }
 
