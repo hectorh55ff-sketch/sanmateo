@@ -302,6 +302,19 @@ function saveAuditLog(map) {
   saveJsonStorage(AUDIT_LOG_STORAGE_KEY, map);
 }
 
+function extractPhotoUrl(uploadResult) {
+  if (!uploadResult) return null;
+  if (typeof uploadResult === 'string') return uploadResult;
+  return (
+    uploadResult.url ||
+    uploadResult.publicUrl ||
+    uploadResult.public_url ||
+    uploadResult.photo_url ||
+    uploadResult.signedUrl ||
+    null
+  );
+}
+
 function getAnimalKey(row) {
   return String(row?.id || row?.client_id || row?.code || '').trim();
 }
@@ -422,13 +435,14 @@ function getCalvingSortRank(row) {
   return 1;
 }
 
-function appendAuditEntry(animalId, { title, details, eventAt }) {
+function appendAuditEntry(animalId, { title, details, eventAt, photoUrl = null, category = 'edición' }) {
   if (!animalId) return;
   const entry = {
     id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    category: 'edición',
+    category,
     title: title || 'Ficha actualizada',
     details: details || '',
+    photo_url: photoUrl || null,
     event_at: eventAt || new Date().toISOString()
   };
   const current = Array.isArray(state.auditLogByAnimal[animalId])
@@ -474,28 +488,32 @@ function buildAnimalDiffSummary(beforeRow, afterPatch) {
   return changes;
 }
 
-async function persistAuditLogbookEntry(animalId, changes, actorId) {
-  if (!animalId || !changes.length) return;
-  const details = changes.join(' · ');
+async function persistAuditLogbookEntry(animalId, changes, actorId, { title = 'Cambios en ficha del animal', photoUrl = null, category = 'edición' } = {}) {
+  if (!animalId || (!changes.length && !photoUrl)) return;
+  const details = changes.join(' · ') || 'Control fotográfico';
   const entry = appendAuditEntry(animalId, {
-    title: 'Cambios en ficha del animal',
+    category,
+    title,
     details,
+    photoUrl,
     eventAt: new Date().toISOString()
   });
 
   if (!navigator.onLine) return entry;
 
   try {
-    await supabase.from('animal_logbook').insert({
+    const payload = {
       animal_id: animalId,
-      category: 'edición',
-      title: 'Cambios en ficha del animal',
+      category,
+      title,
       details,
       event_at: entry.event_at,
       created_by: actorId || null
-    });
+    };
+    if (photoUrl) payload.photo_url = photoUrl;
+    await supabase.from('animal_logbook').insert(payload);
   } catch {
-    // Si la tabla animal_logbook no existe o tiene otro esquema, queda en auditLogByAnimal
+    // Fallback silencioso si animal_logbook no existe o no tiene photo_url
   }
   return entry;
 }
@@ -559,12 +577,13 @@ async function fetchAnimalHealthLogbook(animalId) {
             category: 'salud',
             title: `${baseTitle}${urgTag}`,
             details: details || 'Aplicación registrada',
+            photo_url: app.photo_url || ev.photo_url || null,
             event_at: eventAt
           });
         }
       }
     } catch {
-      // Si falla la consulta remota, se conserva el respaldo de cola local
+      // Fallback a cola local
     }
   }
 
@@ -602,6 +621,7 @@ async function fetchAnimalHealthLogbook(animalId) {
       category: 'salud',
       title: `${baseTitle}${urgTag}`,
       details,
+      photo_url: payload.photo_url || ev.photo_url || null,
       event_at: ev.event_date
         ? `${String(ev.event_date).slice(0, 10)}T12:00:00.000Z`
         : op.created_at || new Date().toISOString()
@@ -642,6 +662,153 @@ function enrichProfileWithAudit(profile) {
     },
     logbook: merged
   };
+}
+
+function enhanceLogbookDrawerWithPhotos() {
+  const profile = state.selectedAnimalProfile;
+  if (!profile?.animal?.id || state.selectedAnimalTab !== 'logbook') return;
+
+  const animalId = profile.animal.id;
+  const canWriteHerd = can('herd.write');
+  const logbookEntries = Array.isArray(profile.logbook) ? profile.logbook : [];
+
+  const drawer =
+    document.getElementById('herd-drawer') ||
+    document.querySelector('[data-herd-tab="logbook"]')?.closest('section,div[style*="border"]');
+
+  if (!drawer) return;
+
+  // Añadir formulario de control fotográfico post-tratamiento si no existe
+  if (canWriteHerd && !document.getElementById('followup-photo-form')) {
+    const formHtml = `
+      <form
+        id="followup-photo-form"
+        style="margin-top:12px;padding:12px;border:1px solid #bbf7d0;border-radius:8px;background:#f0fdf4;display:flex;flex-wrap:wrap;gap:8px;align-items:end;"
+      >
+        <label style="flex:1;min-width:190px;display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:700;color:#14532d;">
+          Nota de control post-tratamiento
+          <input
+            name="followup_note"
+            type="text"
+            required
+            placeholder="Ej. Día 2: bajó hinchazón en miembro delantero"
+            style="padding:7px 9px;border:1px solid #86efac;border-radius:6px;background:#fff;"
+          />
+        </label>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:700;color:#14532d;">
+          Foto evolución
+          <input
+            name="followup_photo"
+            type="file"
+            accept="image/*"
+            capture="environment"
+            required
+            style="padding:5px 7px;border:1px solid #86efac;border-radius:6px;background:#fff;font-size:11.5px;"
+          />
+        </label>
+        <button
+          type="submit"
+          style="padding:8px 12px;background:#166534;color:#fff;border:none;border-radius:6px;font-weight:700;font-size:12px;cursor:pointer;"
+        >
+          + Guardar foto control
+        </button>
+      </form>
+    `;
+    drawer.insertAdjacentHTML('beforeend', formHtml);
+  }
+
+  // Renderizar miniaturas en las entradas de bitácora que tengan photo_url
+  const photoEntries = logbookEntries.filter((e) => e?.photo_url);
+  if (photoEntries.length) {
+    const candidates = Array.from(drawer.querySelectorAll('div, li')).filter((el) => {
+      const text = (el.textContent || '').trim();
+      return (
+        text.length > 0 &&
+        text.length < 400 &&
+        el.children.length <= 4 &&
+        !el.querySelector('form') &&
+        !el.hasAttribute('data-photo-enhanced')
+      );
+    });
+
+    for (const entry of photoEntries) {
+      const matchEl = candidates.find((el) =>
+        el.textContent.includes(entry.title)
+      );
+      if (!matchEl) continue;
+      matchEl.setAttribute('data-photo-enhanced', '1');
+      const caption = `${entry.title} — ${entry.details || ''}`;
+      matchEl.insertAdjacentHTML(
+        'beforeend',
+        `
+          <div style="margin-top:6px;">
+            <img
+              src="${escapeHtml(entry.photo_url)}"
+              alt="${escapeHtml(entry.title)}"
+              data-logbook-photo-url="${escapeHtml(entry.photo_url)}"
+              data-logbook-photo-caption="${escapeHtml(caption)}"
+              title="Clic para ampliar foto de control"
+              style="width:88px;height:66px;object-fit:cover;border-radius:6px;border:1px solid #cbd5e1;cursor:zoom-in;"
+            />
+          </div>
+        `
+      );
+    }
+  }
+
+  // Enganchar lightbox en fotos de bitácora
+  drawer.querySelectorAll('[data-logbook-photo-url]').forEach((img) => {
+    img.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      state.lightboxPhoto = {
+        url: img.getAttribute('data-logbook-photo-url') || '',
+        caption: img.getAttribute('data-logbook-photo-caption') || ''
+      };
+      await renderShell();
+    });
+  });
+
+  // Enganchar envío de foto de control post-tratamiento
+  const followupForm = document.getElementById('followup-photo-form');
+  followupForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!canWriteHerd) return;
+    const fd = new FormData(e.currentTarget);
+    const note = String(fd.get('followup_note') || '').trim();
+    const file = fd.get('followup_photo');
+    if (!(file instanceof File) || file.size === 0) return;
+
+    if (!navigator.onLine) {
+      state.lastSyncMessage = 'Sin conexión: sube la foto de control post-tratamiento al reconectar.';
+      await renderShell();
+      return;
+    }
+
+    try {
+      const uploadRes = await uploadAnimalPhoto(supabase, {
+        animalId,
+        file,
+        note: `Control post-tratamiento: ${note}`,
+        actorId: state.session?.user?.id || null
+      });
+      const photoUrl = extractPhotoUrl(uploadRes);
+      await persistAuditLogbookEntry(
+        animalId,
+        [note],
+        state.session?.user?.id || null,
+        {
+          title: 'Control post-tratamiento (foto)',
+          photoUrl,
+          category: 'salud'
+        }
+      );
+      state.lastSyncMessage = 'Foto de control guardada en la bitácora.';
+      await openAnimalProfile(animalId, 'logbook');
+    } catch (err) {
+      state.lastSyncMessage = `No se pudo subir la foto de control: ${err?.message || err}`;
+      await renderShell();
+    }
+  });
 }
 
 function loadLocalCategories() {
@@ -1872,14 +2039,14 @@ async function renderShell() {
       ? state.loadingAnimalProfile
         ? '<p style="margin-top:14px;color:#4b5563;">Cargando bitácora del animal...</p>'
         : state.selectedAnimalProfile
-          ? renderAnimalDrawer(state.selectedAnimalProfile, {
+          ? `<div id="herd-drawer">${renderAnimalDrawer(state.selectedAnimalProfile, {
               activeTab: state.selectedAnimalTab,
               canWrite: can('herd.write'),
               isEditing: state.editingAnimal,
               categories: state.categories,
               animalsOptions: state.animalsOptions,
               weaningDetail: state.weaningDetail
-            })
+            })}</div>`
           : ''
       : '';
 
@@ -2067,6 +2234,10 @@ async function renderShell() {
 
     ${renderLightboxModal()}
   `;
+
+  if (currentModule.id === 'herd') {
+    enhanceLogbookDrawerWithPhotos();
+  }
 
   const moduleFormEl = document.getElementById('module-form');
   if (moduleFormEl && currentModule.id === 'herd') {
@@ -2285,6 +2456,8 @@ async function renderShell() {
       const gestationMonths = gestationRaw === '' ? null : Number(gestationRaw);
       const expectedCalvingDate = String(fd.get('expected_calving_date') || '').trim() || null;
       const notes = String(fd.get('notes') || '').trim() || null;
+      const photoFile = fd.get('photo_file');
+      const hasHealthPhoto = photoFile instanceof File && photoFile.size > 0;
 
       try {
         const res = await saveHealthRecord(supabase, {
@@ -2308,11 +2481,40 @@ async function renderShell() {
           isOnline: navigator.onLine
         });
 
+        let photoWarning = '';
+        if (hasHealthPhoto && navigator.onLine && animalIds.length) {
+          for (const aid of animalIds) {
+            try {
+              const uploadRes = await uploadAnimalPhoto(supabase, {
+                animalId: aid,
+                file: photoFile,
+                note: `Control ${eventType}${productName ? ` · ${productName}` : ''}`,
+                actorId: state.session?.user?.id || null
+              });
+              const photoUrl = extractPhotoUrl(uploadRes);
+              await persistAuditLogbookEntry(
+                aid,
+                [productName, doseApplied, notes].filter(Boolean),
+                state.session?.user?.id || null,
+                {
+                  title: `Control fotográfico · ${eventType}`,
+                  photoUrl,
+                  category: 'salud'
+                }
+              );
+            } catch (photoErr) {
+              photoWarning = ` (foto no subida: ${photoErr?.message || photoErr})`;
+            }
+          }
+        } else if (hasHealthPhoto && !navigator.onLine) {
+          photoWarning = ' (foto no subida offline; súbela en bitácora al reconectar)';
+        }
+
         await refreshPendingCount();
         state.healthFormState.selectedAnimalIds = [];
         state.lastSyncMessage = res.queued
-          ? `Evento sanitario (${animalIds.length} animal(es)) guardado en cola offline.`
-          : `Evento sanitario guardado en Supabase (${animalIds.length} aplicación(es)).`;
+          ? `Evento sanitario (${animalIds.length} animal(es)) guardado en cola offline.${photoWarning}`
+          : `Evento sanitario guardado en Supabase (${animalIds.length} aplicación(es)).${photoWarning}`;
         await loadDashboardData('health_events');
       } catch (err) {
         state.lastSyncMessage = `Error al guardar evento sanitario: ${err?.message || err}`;
