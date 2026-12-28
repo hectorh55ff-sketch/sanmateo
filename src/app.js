@@ -710,10 +710,19 @@ function enrichProfileWithAudit(profile) {
     }))
     .filter((p) => Boolean(p.photo_url));
 
+  const photoKeys = new Set(
+    remotePhotos
+      .map((p) => p.id || p.storage_path || p.photo_url)
+      .filter(Boolean)
+  );
   const photoUrls = new Set(remotePhotos.map((p) => p.photo_url).filter(Boolean));
+
   const mergedPhotos = [
     ...remotePhotos.filter((p) => Boolean(p.photo_url)),
-    ...localPhotos.filter((p) => !photoUrls.has(p.photo_url))
+    ...localPhotos.filter((p) => {
+      const k = p.id || p.storage_path || p.photo_url;
+      return !photoKeys.has(k) && !photoUrls.has(p.photo_url);
+    })
   ];
 
   const calving = computeCalvingInfo(profile.animal);
@@ -1555,15 +1564,27 @@ async function openAnimalProfile(animalId, tab = 'logbook') {
       fetchAnimalPhotosRows(animalId)
     ]);
 
-    const mergedPhotos = [
+    const combinedPhotos = [
       ...(Array.isArray(rawProfile?.photos) ? rawProfile.photos : []),
       ...photoRows
     ];
 
+    const photoMap = new Map();
+    for (const p of combinedPhotos) {
+      const key =
+        p?.id ||
+        p?.storage_path ||
+        resolvePhotoUrlFromRecord(p);
+      if (!key) continue;
+      if (!photoMap.has(key)) {
+        photoMap.set(key, p);
+      }
+    }
+
     const mergedProfile = {
       ...rawProfile,
       logbook: [...(rawProfile?.logbook || []), ...healthEntries],
-      photos: mergedPhotos
+      photos: Array.from(photoMap.values())
     };
     state.selectedAnimalProfile = enrichProfileWithAudit(mergedProfile);
   } catch (err) {
