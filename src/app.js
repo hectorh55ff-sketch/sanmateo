@@ -24,8 +24,8 @@ import {
   listHealthApplicationsByEvents,
   listHealthEvents,
   saveHealthRecord
-} from './modules/herd/healthService.js';
-import { renderHealthModule } from './modules/herd/healthView.js';
+} from './modules/health-reproduction/healthService.js';
+import { renderHealthModule } from './modules/health-reproduction/healthView.js';
 
 const HEALTH_EVENT_TYPES = [
   { value: 'visita_vet', label: 'Visita veterinaria' },
@@ -2422,7 +2422,7 @@ async function renderShell() {
   document.querySelectorAll('[data-view-weaning-animal]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const targetId = btn.getAttribute('data-view-weaning-animal');
-      const weaningId = btn.getAttribute('data-weaning-id');
+      const weaningId = btn.getAttribute('data-view-weaning-id');
       if (!targetId) return;
 
       state.weaningDetail = await buildWeaningDetail(targetId, weaningId);
