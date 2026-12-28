@@ -21,7 +21,7 @@ export async function getAnimalProfile(supabase, animalId) {
     supabase
       .from('animal_weanings')
       .select('*')
-      .or(`animal_id.eq.${animalId},dam_id.eq.${animalId}`)
+      .eq('animal_id', animalId)
       .order('weaning_date', { ascending: false }),
     supabase
       .from('animals')
@@ -35,12 +35,31 @@ export async function getAnimalProfile(supabase, animalId) {
       .order('event_at', { ascending: false })
   ]);
 
+  const rawPhotos =
+    photosRes.status === 'fulfilled' && !photosRes.value.error
+      ? photosRes.value.data || []
+      : [];
+
+  const photos = rawPhotos.map((p) => ({
+    ...p,
+    photo_url: p.public_url || p.photo_url || null
+  }));
+
   return {
     animal,
-    photos: photosRes.status === 'fulfilled' ? photosRes.value.data || [] : [],
-    weanings: weaningsRes.status === 'fulfilled' ? weaningsRes.value.data || [] : [],
-    offspring: offspringRes.status === 'fulfilled' ? offspringRes.value.data || [] : [],
-    logbook: logbookRes.status === 'fulfilled' ? logbookRes.value.data || [] : []
+    photos,
+    weanings:
+      weaningsRes.status === 'fulfilled' && !weaningsRes.value.error
+        ? weaningsRes.value.data || []
+        : [],
+    offspring:
+      offspringRes.status === 'fulfilled' && !offspringRes.value.error
+        ? offspringRes.value.data || []
+        : [],
+    logbook:
+      logbookRes.status === 'fulfilled' && !logbookRes.value.error
+        ? logbookRes.value.data || []
+        : []
   };
 }
 
@@ -155,9 +174,11 @@ export async function uploadAnimalPhoto(
   const { data: photoRow, error: dbErr } = await supabase
     .from('animal_photos')
     .insert({
+      client_id: crypto.randomUUID(),
       animal_id: animalId,
       storage_path: path,
-      photo_url: publicUrl,
+      public_url: publicUrl,
+      taken_at: new Date().toISOString(),
       note: note || null,
       uploaded_by: actorId || null
     })
@@ -172,5 +193,8 @@ export async function uploadAnimalPhoto(
       .eq('id', animalId);
   }
 
-  return photoRow;
+  return {
+    ...photoRow,
+    photo_url: photoRow?.public_url || publicUrl || null
+  };
 }
