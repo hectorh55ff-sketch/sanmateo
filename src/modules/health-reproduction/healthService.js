@@ -1,201 +1,338 @@
 import { enqueueOperation } from '../../core/offlineQueue.js';
 
-function addDays(dateStr, days) {
-  if (!days || days <= 0) return null;
-  const d = new Date(`${dateStr}T00:00:00`);
-  d.setDate(d.getDate() + Number(days));
-  return d.toISOString().slice(0, 10);
+export const GESTATION_DAYS = 283;
+
+export const VACCINE_PROTOCOLS = [
+  {
+    id: 'aftosa_vacas',
+    label: 'Fiebre Aftosa (Vacas / Ordeño)',
+    targetGroup: 'cow',
+    productName: 'Vacuna Antiaftosa Oleosa',
+    doseNotes: '2 mL SC / IM por animal',
+    withdrawalMilkDays: 0,
+    withdrawalMeatDays: 30
+  },
+  {
+    id: 'reproductiva_toros',
+    label: 'Reproductiva / IBR-DVB-Lepto (Toros)',
+    targetGroup: 'bull',
+    productName: 'Vacuna Reproductiva Bovina',
+    doseNotes: '5 mL IM por animal',
+    withdrawalMilkDays: 0,
+    withdrawalMeatDays: 21
+  },
+  {
+    id: 'clostridiales_novillos',
+    label: 'Triple / Clostridiales (Novillos / Novillas)',
+    targetGroup: 'heifer_steer',
+    productName: 'Bacterina Clostridial Polivalente',
+    doseNotes: '5 mL SC por animal',
+    withdrawalMilkDays: 0,
+    withdrawalMeatDays: 21
+  },
+  {
+    id: 'neumo_crias',
+    label: 'Neumoenteritis / Refuerzo (Becerras / Becerros)',
+    targetGroup: 'calf',
+    productName: 'Vacuna Neumoentérica Bovina',
+    doseNotes: '2 mL SC por animal',
+    withdrawalMilkDays: 0,
+    withdrawalMeatDays: 21
+  }
+];
+
+export function classifyAnimalGroup(animal = {}) {
+  const cat = String(animal.category || '').toLowerCase();
+  const sex = String(animal.sex || '').toUpperCase();
+
+  if (
+    cat.includes('cría') ||
+    cat.includes('cria') ||
+    cat.includes('becerr') ||
+    cat.includes('terner')
+  ) {
+    return 'calf';
+  }
+  if (cat.includes('toro') || (sex === 'M' && !cat.includes('novill') && !cat.includes('maut'))) {
+    return 'bull';
+  }
+  if (
+    cat.includes('novill') ||
+    cat.includes('maut') ||
+    cat.includes('levante') ||
+    cat.includes('vacona')
+  ) {
+    return 'heifer_steer';
+  }
+  return 'cow';
 }
 
-/**
- * Registra una vacuna, desparasitante, baño de mosca o palpación para un lote completo
- * o un grupo de animales seleccionados.
- */
-export async function registerBatchHealthEvent(
+export function getAnimalGroupLabel(group) {
+  const labels = {
+    all: 'Todos los activos',
+    cow: 'Vacas / Ordeño',
+    bull: 'Toros',
+    heifer_steer: 'Novillos / Novillas / Mautes',
+    calf: 'Becerras / Becerros / Crías'
+  };
+  return labels[group] || 'Todos los activos';
+}
+
+export function addDaysToIsoDate(isoDate, days) {
+  const numDays = Number(days);
+  if (!isoDate || !Number.isFinite(numDays) || numDays <= 0) return null;
+  const base = new Date(`${String(isoDate).slice(0, 10)}T12:00:00.000Z`);
+  if (!Number.isFinite(base.getTime())) return null;
+  base.setUTCDate(base.getUTCDate() + Math.round(numDays));
+  return base.toISOString().slice(0, 10);
+}
+
+export function computeExpectedCalvingDate(eventDate, gestationMonths) {
+  const months = Number(gestationMonths);
+  if (!eventDate || !Number.isFinite(months) || months < 0) return null;
+  const remainingDays = Math.max(0, Math.round(GESTATION_DAYS - months * 30.4375));
+  return addDaysToIsoDate(eventDate, remainingDays);
+}
+
+export async function listHealthEvents(supabase, { limit = 100 } = {}) {
+  const { data, error } = await supabase
+    .from('health_events')
+    .select('*')
+    .order('event_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw error;
+  return data || [];
+}
+
+export async function listHealthApplicationsByEvents(supabase, eventIds = []) {
+  const ids = Array.from(new Set((eventIds || []).filter(Boolean)));
+  if (!ids.length) return [];
+  const { data, error } = await supabase
+    .from('health_applications')
+    .select('*')
+    .in('event_id', ids)
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return data || [];
+}
+
+export async function saveHealthRecord(
   supabase,
   {
+    eventType = 'vacuna',
+    scope = 'animal',
     eventDate,
-    eventType,
-    lotId,
-    vetName,
-    productName,
-    doseNotes,
+    lotId = null,
+    vetName = null,
+    productName = null,
+    doseNotes = null,
+    doseApplied = null,
+    isEmergency = false,
     withdrawalMilkDays = 0,
     withdrawalMeatDays = 0,
-    notes,
-    animals = [], // [{ animalId, palpationResult?, gestationMonths?, expectedCalvingDate?, observations? }]
-    actorId,
-    channel,
-    isOnline
+    notes = null,
+    animalIds = [],
+    palpationResult = null,
+    gestationMonths = null,
+    expectedCalvingDate = null,
+    actorId = null,
+    channel = 'web',
+    isOnline = true
   }
 ) {
-  const milkUntil = addDays(eventDate, withdrawalMilkDays);
-  const meatUntil = addDays(eventDate, withdrawalMeatDays);
+  const cleanIds = Array.from(new Set((animalIds || []).filter(Boolean)));
+  const cleanDate = eventDate || new Date().toISOString().slice(0, 10);
+  const cleanMilkDays = Math.max(0, Number(withdrawalMilkDays) || 0);
+  const cleanMeatDays = Math.max(0, Number(withdrawalMeatDays) || 0);
+  const cleanMonths =
+    gestationMonths !== null && gestationMonths !== '' && Number.isFinite(Number(gestationMonths))
+      ? Math.min(10, Math.max(0, Number(gestationMonths)))
+      : null;
 
-  const eventPayload = {
-    event_date: eventDate,
+  const computedCalvingDate =
+    expectedCalvingDate ||
+    (eventType === 'palpacion' && palpationResult === 'prenada' && cleanMonths != null
+      ? computeExpectedCalvingDate(cleanDate, cleanMonths)
+      : null);
+
+  const normalizedScope =
+    scope === 'lot' || cleanIds.length > 1 ? 'lot' : 'animal';
+
+  const eventRow = {
+    client_id: crypto.randomUUID(),
+    event_date: cleanDate,
     event_type: eventType,
-    scope: animals.length === 1 ? 'animal' : 'lot',
+    scope: normalizedScope,
     lot_id: lotId || null,
     vet_name: vetName || null,
     product_name: productName || null,
-    dose_notes: doseNotes || null,
-    is_emergency: false,
-    withdrawal_milk_days: withdrawalMilkDays,
-    withdrawal_meat_days: withdrawalMeatDays,
+    dose_notes: doseNotes || doseApplied || null,
+    is_emergency: Boolean(isEmergency),
+    withdrawal_milk_days: cleanMilkDays,
+    withdrawal_meat_days: cleanMeatDays,
     notes: notes || null,
-    created_by: actorId
+    created_by: actorId || null
   };
 
-  if (!isOnline) {
-    // En cola offline se guarda el evento; las aplicaciones se vinculan al sincronizar
-    return enqueueOperation({
-      module: 'health-reproduction',
-      table: 'health_events',
-      action: 'insert',
-      deviceChannel: channel,
-      payload: { ...eventPayload, _batch_animals: animals }
-    });
-  }
+  const milkUntil = addDaysToIsoDate(cleanDate, cleanMilkDays);
+  const meatUntil = addDaysToIsoDate(cleanDate, cleanMeatDays);
 
-  const { data: eventRow, error: eErr } = await supabase
-    .from('health_events')
-    .insert(eventPayload)
-    .select()
-    .single();
-  if (eErr) throw eErr;
-
-  const appRows = animals.map((a) => ({
-    event_id: eventRow.id,
-    animal_id: a.animalId,
-    palpation_result: a.palpationResult || null,
-    gestation_months: a.gestationMonths ?? null,
-    expected_calving_date: a.expectedCalvingDate || null,
-    dose_applied: a.doseApplied || doseNotes || null,
-    is_emergency: false,
-    withdrawal_milk_until: milkUntil,
-    withdrawal_meat_until: meatUntil,
-    observations: a.observations || null,
-    recorded_by: actorId
-  }));
-
-  const { data: savedApps, error: aErr } = await supabase
-    .from('health_applications')
-    .insert(appRows)
-    .select();
-  if (aErr) throw aErr;
-
-  return { event: eventRow, applications: savedApps };
-}
-
-/**
- * Registra un medicamento de emergencia individual y lo anexa al historial del animal.
- */
-export async function registerEmergencyMedication(
-  supabase,
-  {
-    animalId,
-    eventDate,
-    productName,
-    doseApplied,
-    withdrawalMilkDays = 0,
-    withdrawalMeatDays = 0,
-    observations,
-    actorId,
-    channel,
-    isOnline
-  }
-) {
-  const milkUntil = addDays(eventDate, withdrawalMilkDays);
-  const meatUntil = addDays(eventDate, withdrawalMeatDays);
-
-  if (!isOnline) {
-    return enqueueOperation({
-      module: 'health-reproduction',
-      table: 'health_events',
-      action: 'insert',
-      deviceChannel: channel,
-      payload: {
-        event_date: eventDate,
-        event_type: 'emergencia',
-        scope: 'animal',
-        product_name: productName,
-        dose_notes: doseApplied,
-        is_emergency: true,
-        withdrawal_milk_days: withdrawalMilkDays,
-        withdrawal_meat_days: withdrawalMeatDays,
-        notes: observations || null,
-        created_by: actorId,
-        _emergency_animal_id: animalId
-      }
-    });
-  }
-
-  const { data: eventRow, error: eErr } = await supabase
-    .from('health_events')
-    .insert({
-      event_date: eventDate,
-      event_type: 'emergencia',
-      scope: 'animal',
-      product_name: productName,
-      dose_notes: doseApplied,
-      is_emergency: true,
-      withdrawal_milk_days: withdrawalMilkDays,
-      withdrawal_meat_days: withdrawalMeatDays,
-      notes: observations || null,
-      created_by: actorId
-    })
-    .select()
-    .single();
-  if (eErr) throw eErr;
-
-  const { data: appRow, error: aErr } = await supabase
-    .from('health_applications')
-    .insert({
-      event_id: eventRow.id,
+  const buildApplicationsPayload = (eventId) =>
+    cleanIds.map((animalId) => ({
+      client_id: crypto.randomUUID(),
+      event_id: eventId,
       animal_id: animalId,
-      dose_applied: doseApplied,
-      is_emergency: true,
+      palpation_result: eventType === 'palpacion' ? palpationResult || null : null,
+      gestation_months: eventType === 'palpacion' ? cleanMonths : null,
+      expected_calving_date:
+        eventType === 'palpacion' || eventType === 'servicio' ? computedCalvingDate : null,
+      dose_applied: doseApplied || doseNotes || null,
+      is_emergency: Boolean(isEmergency),
       withdrawal_milk_until: milkUntil,
       withdrawal_meat_until: meatUntil,
-      observations: observations || null,
-      recorded_by: actorId
-    })
+      observations: notes || null,
+      recorded_by: actorId || null
+    }));
+
+  if (!isOnline) {
+    const eventOp = await enqueueOperation({
+      module: 'health',
+      table: 'health_events',
+      action: 'insert',
+      deviceChannel: channel,
+      payload: eventRow
+    });
+
+    const appOps = [];
+    for (const animalId of cleanIds) {
+      const appPayload = {
+        client_id: crypto.randomUUID(),
+        _pending_event_client_id: eventRow.client_id,
+        event_id: null,
+        animal_id: animalId,
+        palpation_result: eventType === 'palpacion' ? palpationResult || null : null,
+        gestation_months: eventType === 'palpacion' ? cleanMonths : null,
+        expected_calving_date:
+          eventType === 'palpacion' || eventType === 'servicio' ? computedCalvingDate : null,
+        dose_applied: doseApplied || doseNotes || null,
+        is_emergency: Boolean(isEmergency),
+        withdrawal_milk_until: milkUntil,
+        withdrawal_meat_until: meatUntil,
+        observations: notes || null,
+        recorded_by: actorId || null
+      };
+      appOps.push(
+        await enqueueOperation({
+          module: 'health',
+          table: 'health_applications',
+          action: 'insert',
+          deviceChannel: channel,
+          payload: appPayload
+        })
+      );
+    }
+
+    for (const animalId of cleanIds) {
+      const patch = buildAnimalReproductivePatch({
+        eventType,
+        eventDate: cleanDate,
+        palpationResult,
+        gestationMonths: cleanMonths,
+        expectedCalvingDate: computedCalvingDate
+      });
+      if (patch) {
+        await enqueueOperation({
+          module: 'herd',
+          table: 'animals',
+          action: 'update',
+          deviceChannel: channel,
+          payload: { id: animalId, ...patch }
+        });
+      }
+    }
+
+    return { queued: true, eventOp, appOps, event: eventRow };
+  }
+
+  const { data: createdEvent, error: eventErr } = await supabase
+    .from('health_events')
+    .insert(eventRow)
     .select()
     .single();
-  if (aErr) throw aErr;
+  if (eventErr) throw eventErr;
 
-  return { event: eventRow, application: appRow };
+  const applicationsPayload = buildApplicationsPayload(createdEvent.id);
+  let createdApplications = [];
+  if (applicationsPayload.length > 0) {
+    const { data: appsData, error: appsErr } = await supabase
+      .from('health_applications')
+      .insert(applicationsPayload)
+      .select();
+    if (appsErr) throw appsErr;
+    createdApplications = appsData || [];
+  }
+
+  for (const animalId of cleanIds) {
+    const patch = buildAnimalReproductivePatch({
+      eventType,
+      eventDate: cleanDate,
+      palpationResult,
+      gestationMonths: cleanMonths,
+      expectedCalvingDate: computedCalvingDate
+    });
+    if (patch) {
+      const { error: updErr } = await supabase
+        .from('animals')
+        .update(patch)
+        .eq('id', animalId);
+      if (updErr) {
+        console.warn('No se pudo actualizar estado reproductivo del animal:', updErr.message);
+      }
+    }
+  }
+
+  return {
+    queued: false,
+    event: createdEvent,
+    applications: createdApplications
+  };
 }
 
-/**
- * Obtiene el historial médico completo de un animal para mostrarlo en su ficha.
- */
-export async function fetchAnimalHealthHistory(supabase, animalId) {
-  const { data, error } = await supabase
-    .from('health_applications')
-    .select(`
-      id,
-      palpation_result,
-      gestation_months,
-      expected_calving_date,
-      dose_applied,
-      is_emergency,
-      withdrawal_milk_until,
-      withdrawal_meat_until,
-      observations,
-      created_at,
-      health_events (
-        event_date,
-        event_type,
-        product_name,
-        vet_name,
-        notes
-      )
-    `)
-    .eq('animal_id', animalId)
-    .order('created_at', { ascending: false });
-
-  if (error) throw error;
-  return data || [];
+function buildAnimalReproductivePatch({
+  eventType,
+  eventDate,
+  palpationResult,
+  gestationMonths,
+  expectedCalvingDate
+}) {
+  const now = new Date().toISOString();
+  if (eventType === 'servicio') {
+    return {
+      service_date: eventDate,
+      expected_calving_date:
+        expectedCalvingDate || addDaysToIsoDate(eventDate, GESTATION_DAYS),
+      updated_at: now
+    };
+  }
+  if (eventType === 'palpacion') {
+    if (palpationResult === 'prenada') {
+      return {
+        reproductive_status: 'prenada',
+        pregnancy_months: gestationMonths,
+        expected_calving_date:
+          expectedCalvingDate || computeExpectedCalvingDate(eventDate, gestationMonths),
+        updated_at: now
+      };
+    }
+    if (palpationResult === 'vacia') {
+      return {
+        reproductive_status: 'vacia',
+        pregnancy_months: null,
+        expected_calving_date: null,
+        updated_at: now
+      };
+    }
+  }
+  return null;
 }
