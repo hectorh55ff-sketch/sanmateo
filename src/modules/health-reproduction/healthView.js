@@ -193,7 +193,7 @@ export function renderHealthModule({
               name="product_name"
               type="text"
               value="${escapeHtml(defaultProduct)}"
-              placeholder="Ej. Vacuna Antiaftosa"
+              placeholder="Ej. Diclovet / Antiaftosa"
               ${canWrite ? '' : 'disabled'}
               style="padding:9px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
             />
@@ -205,7 +205,7 @@ export function renderHealthModule({
               name="dose_applied"
               type="text"
               value="${escapeHtml(defaultDose)}"
-              placeholder="Ej. 2 mL SC"
+              placeholder="Ej. 5 ml IM"
               ${canWrite ? '' : 'disabled'}
               style="padding:9px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
             />
@@ -245,6 +245,18 @@ export function renderHealthModule({
               <option value="0">Normal</option>
               <option value="1">Emergencia</option>
             </select>
+          </label>
+
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+            Foto lesión / control (opcional)
+            <input
+              name="photo_file"
+              type="file"
+              accept="image/*"
+              capture="environment"
+              ${canWrite ? '' : 'disabled'}
+              style="padding:7px 8px;border:1px solid #9ca3af;border-radius:8px;background:#fff;font-size:12px;"
+            />
           </label>
         </div>
 
@@ -365,11 +377,11 @@ export function renderHealthModule({
 
         <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:end;">
           <label style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-            Observaciones / Notas
+            Observaciones / Notas (ej. picadura, hinchazón, evolución)
             <input
               name="notes"
               type="text"
-              placeholder="Detalles del lote, reacción, diagnóstico..."
+              placeholder="Detalles del lote, hinchazón, reacción, diagnóstico..."
               ${canWrite ? '' : 'disabled'}
               style="padding:9px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
             />
