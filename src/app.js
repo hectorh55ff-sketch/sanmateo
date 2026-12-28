@@ -24,8 +24,8 @@ import {
   listHealthApplicationsByEvents,
   listHealthEvents,
   saveHealthRecord
-} from './modules/health/healthService.js';
-import { renderHealthModule } from './modules/health/healthView.js';
+} from './modules/herd/healthService.js';
+import { renderHealthModule } from './modules/herd/healthView.js';
 
 const HEALTH_EVENT_TYPES = [
   { value: 'visita_vet', label: 'Visita veterinaria' },
@@ -1351,7 +1351,7 @@ function renderTable(currentModule, rows) {
 
   if (rows.length === 0) {
     return `
-      <div style="padding:18px;text-center;color:#6b7280;background:#f9fafb;border:1px dashed #d1d5db;border-radius:8px;">
+      <div style="padding:18px;text-align:center;color:#6b7280;background:#f9fafb;border:1px dashed #d1d5db;border-radius:8px;">
         No hay registros en <strong>${escapeHtml(currentModule.table)}</strong> que coincidan con el filtro.
       </div>
     `;
