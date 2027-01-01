@@ -208,6 +208,7 @@ const state = {
   categories: loadLocalCategories(),
   pregnancyMeta: loadPregnancyMeta(),
   auditLogByAnimal: loadAuditLog(),
+  showAddAnimalModal: false,
   selectedAnimalProfile: null,
   selectedAnimalTab: 'logbook',
   loadingAnimalProfile: false,
@@ -326,6 +327,22 @@ function resolvePhotoUrlFromRecord(record) {
 
 function extractPhotoUrl(uploadResult) {
   return resolvePhotoUrlFromRecord(uploadResult);
+}
+
+function normalizePhotoKey(item) {
+  if (!item) return '';
+  const storagePath = String(item.storage_path || item.path || '')
+    .replace(/^animal-photos\//, '')
+    .trim()
+    .toLowerCase();
+  if (storagePath) return storagePath;
+
+  const rawUrl = resolvePhotoUrlFromRecord(item) || '';
+  if (rawUrl.startsWith('data:')) return rawUrl;
+  const cleanUrl = rawUrl.split('?')[0].trim().toLowerCase();
+  if (cleanUrl) return cleanUrl;
+
+  return String(item.id || '').trim().toLowerCase();
 }
 
 function getAnimalKey(row) {
@@ -710,20 +727,15 @@ function enrichProfileWithAudit(profile) {
     }))
     .filter((p) => Boolean(p.photo_url));
 
-  const photoKeys = new Set(
-    remotePhotos
-      .map((p) => p.id || p.storage_path || p.photo_url)
-      .filter(Boolean)
-  );
-  const photoUrls = new Set(remotePhotos.map((p) => p.photo_url).filter(Boolean));
-
-  const mergedPhotos = [
-    ...remotePhotos.filter((p) => Boolean(p.photo_url)),
-    ...localPhotos.filter((p) => {
-      const k = p.id || p.storage_path || p.photo_url;
-      return !photoKeys.has(k) && !photoUrls.has(p.photo_url);
-    })
-  ];
+  const seenPhotoKeys = new Set();
+  const mergedPhotos = [];
+  for (const p of [...remotePhotos, ...localPhotos]) {
+    if (!p.photo_url) continue;
+    const key = normalizePhotoKey(p);
+    if (!key || seenPhotoKeys.has(key)) continue;
+    seenPhotoKeys.add(key);
+    mergedPhotos.push(p);
+  }
 
   const calving = computeCalvingInfo(profile.animal);
   return {
@@ -751,15 +763,22 @@ function enhanceLogbookDrawerWithPhotos() {
     .map((e) => ({ ...e, photo_url: resolvePhotoUrlFromRecord(e) }))
     .filter((e) => Boolean(e.photo_url));
 
-  const seenUrls = new Set(logPhotoEntries.map((e) => e.photo_url));
+  const seenKeys = new Set(logPhotoEntries.map((e) => normalizePhotoKey(e)).filter(Boolean));
   const extraGalleryEntries = profilePhotos
     .map((p) => ({
       id: p.id,
+      storage_path: p.storage_path,
       title: 'Foto del animal',
       details: p.note || 'Foto registrada',
       photo_url: resolvePhotoUrlFromRecord(p)
     }))
-    .filter((p) => p.photo_url && !seenUrls.has(p.photo_url));
+    .filter((p) => {
+      if (!p.photo_url) return false;
+      const key = normalizePhotoKey(p);
+      if (!key || seenKeys.has(key)) return false;
+      seenKeys.add(key);
+      return true;
+    });
 
   const photoEntries = [...logPhotoEntries, ...extraGalleryEntries];
 
@@ -1540,6 +1559,7 @@ async function buildWeaningDetail(targetId, weaningId = null, fallbackWeaning = 
 
 async function openAnimalProfile(animalId, tab = 'logbook') {
   if (!animalId) return;
+  state.showAddAnimalModal = false;
   state.loadingAnimalProfile = true;
   state.selectedAnimalTab = tab;
   state.editingAnimal = false;
@@ -1571,10 +1591,7 @@ async function openAnimalProfile(animalId, tab = 'logbook') {
 
     const photoMap = new Map();
     for (const p of combinedPhotos) {
-      const key =
-        p?.id ||
-        p?.storage_path ||
-        resolvePhotoUrlFromRecord(p);
+      const key = normalizePhotoKey(p);
       if (!key) continue;
       if (!photoMap.has(key)) {
         photoMap.set(key, p);
@@ -1619,6 +1636,67 @@ function renderLightboxModal() {
             Cerrar
           </button>
         </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderAddAnimalModal(currentModule, canWriteCurrent) {
+  if (!state.showAddAnimalModal || currentModule.id !== 'herd' || !canWriteCurrent) {
+    return '';
+  }
+
+  return `
+    <div
+      id="add-animal-modal"
+      style="position:fixed;inset:0;background:rgba(15,23,42,0.68);z-index:9000;display:flex;align-items:center;justify-content:center;padding:16px;"
+    >
+      <div
+        style="width:100%;max-width:860px;max-height:90vh;overflow-y:auto;background:#ffffff;border-radius:12px;border:1px solid #cbd5e1;box-shadow:0 24px 60px rgba(15,23,42,0.35);padding:20px;"
+      >
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;border-bottom:1px solid #e5e7eb;padding-bottom:10px;">
+          <div>
+            <h3 style="margin:0;color:#14532d;">Nuevo animal — Finca San Mateo</h3>
+            <small style="color:#6b7280;">Registra el animal sin perder tu posición en la tabla.</small>
+          </div>
+          <button
+            id="close-add-animal-modal"
+            type="button"
+            aria-label="Cerrar"
+            style="width:34px;height:34px;border:1px solid #cbd5e1;border-radius:8px;background:#ffffff;color:#111827;font-size:18px;font-weight:700;cursor:pointer;"
+          >
+            ×
+          </button>
+        </div>
+
+        <form id="module-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;align-items:end;">
+          ${currentModule.fields
+            .map(
+              (f) => `
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+              ${escapeHtml(f.label)}
+              ${renderFieldInput(f)}
+            </label>
+          `
+            )
+            .join('')}
+          <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+            <button
+              id="cancel-add-animal-btn"
+              type="button"
+              style="padding:10px 14px;background:#f3f4f6;color:#111827;border:1px solid #d1d5db;border-radius:8px;font-weight:600;cursor:pointer;"
+            >
+              Cancelar
+            </button>
+            <button
+              id="save-record-btn"
+              type="submit"
+              style="padding:10px 18px;background:#ca8a04;color:#111827;border:none;border-radius:8px;font-weight:700;cursor:pointer;"
+            >
+              Guardar registro
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   `;
@@ -2181,18 +2259,38 @@ async function renderShell() {
   const herdDrawerHtml =
     currentModule.id === 'herd'
       ? state.loadingAnimalProfile
-        ? '<p style="margin-top:14px;color:#4b5563;">Cargando bitácora del animal...</p>'
+        ? `
+          <div style="position:fixed;inset:0;background:rgba(15,23,42,0.55);z-index:9100;display:flex;align-items:center;justify-content:center;padding:16px;">
+            <div style="background:#ffffff;padding:18px 24px;border-radius:10px;font-weight:600;color:#14532d;box-shadow:0 20px 45px rgba(15,23,42,0.25);">
+              Cargando bitácora del animal...
+            </div>
+          </div>
+        `
         : state.selectedAnimalProfile
-          ? `<div id="herd-drawer">${renderAnimalDrawer(state.selectedAnimalProfile, {
-              activeTab: state.selectedAnimalTab,
-              canWrite: can('herd.write'),
-              isEditing: state.editingAnimal,
-              categories: state.categories,
-              animalsOptions: state.animalsOptions,
-              weaningDetail: state.weaningDetail
-            })}</div>`
+          ? `
+            <div
+              id="herd-drawer-modal"
+              style="position:fixed;inset:0;background:rgba(15,23,42,0.68);z-index:9100;display:flex;align-items:center;justify-content:center;padding:16px;"
+            >
+              <div
+                id="herd-drawer"
+                style="width:100%;max-width:960px;max-height:90vh;overflow-y:auto;background:#ffffff;border-radius:12px;border:1px solid #cbd5e1;box-shadow:0 24px 60px rgba(15,23,42,0.35);padding:18px;"
+              >
+                ${renderAnimalDrawer(state.selectedAnimalProfile, {
+                  activeTab: state.selectedAnimalTab,
+                  canWrite: can('herd.write'),
+                  isEditing: state.editingAnimal,
+                  categories: state.categories,
+                  animalsOptions: state.animalsOptions,
+                  weaningDetail: state.weaningDetail
+                })}
+              </div>
+            </div>
+          `
           : ''
       : '';
+
+  const addAnimalModalHtml = renderAddAnimalModal(currentModule, canWriteCurrent);
 
   const healthHtml = isHealthModule
     ? renderHealthModule({
@@ -2298,7 +2396,7 @@ async function renderShell() {
               }${healthHtml}`
             : `
             ${
-              canWriteCurrent
+              currentModule.id !== 'herd' && canWriteCurrent
                 ? `
                   <form id="module-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;align-items:end;margin-bottom:16px;">
                     ${currentModule.fields
@@ -2320,7 +2418,9 @@ async function renderShell() {
                     </button>
                   </form>
                 `
-                : `<div style="padding:10px 12px;margin-bottom:14px;background:#f3f4f6;color:#4b5563;border-radius:8px;font-size:13px;">Modo lectura para tu rol en <strong>${escapeHtml(currentModule.label)}</strong>.</div>`
+                : !canWriteCurrent
+                  ? `<div style="padding:10px 12px;margin-bottom:14px;background:#f3f4f6;color:#4b5563;border-radius:8px;font-size:13px;">Modo lectura para tu rol en <strong>${escapeHtml(currentModule.label)}</strong>.</div>`
+                  : ''
             }
 
             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
@@ -2341,6 +2441,17 @@ async function renderShell() {
                 }
               </div>
               <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                ${
+                  currentModule.id === 'herd' && canWriteCurrent
+                    ? `<button
+                        id="open-add-animal-modal-btn"
+                        type="button"
+                        style="padding:8px 14px;background:#ca8a04;color:#111827;border:none;border-radius:8px;font-size:13px;font-weight:700;cursor:pointer;"
+                      >
+                        + Nuevo animal
+                      </button>`
+                    : ''
+                }
                 ${
                   currentModule.id === 'herd'
                     ? `<select
@@ -2371,6 +2482,7 @@ async function renderShell() {
             </div>
 
             ${renderTable(currentModule, rows)}
+            ${addAnimalModalHtml}
             ${herdDrawerHtml}
           `
       }
@@ -2382,6 +2494,37 @@ async function renderShell() {
   if (currentModule.id === 'herd') {
     enhanceLogbookDrawerWithPhotos();
   }
+
+  document.getElementById('open-add-animal-modal-btn')?.addEventListener('click', async () => {
+    state.showAddAnimalModal = true;
+    await renderShell();
+  });
+
+  document.getElementById('close-add-animal-modal')?.addEventListener('click', async () => {
+    state.showAddAnimalModal = false;
+    await renderShell();
+  });
+
+  document.getElementById('cancel-add-animal-btn')?.addEventListener('click', async () => {
+    state.showAddAnimalModal = false;
+    await renderShell();
+  });
+
+  document.getElementById('add-animal-modal')?.addEventListener('click', async (e) => {
+    if (e.target.id === 'add-animal-modal') {
+      state.showAddAnimalModal = false;
+      await renderShell();
+    }
+  });
+
+  document.getElementById('herd-drawer-modal')?.addEventListener('click', async (e) => {
+    if (e.target.id === 'herd-drawer-modal') {
+      state.selectedAnimalProfile = null;
+      state.editingAnimal = false;
+      state.weaningDetail = null;
+      await renderShell();
+    }
+  });
 
   const moduleFormEl = document.getElementById('module-form');
   if (moduleFormEl && currentModule.id === 'herd') {
@@ -2424,6 +2567,7 @@ async function renderShell() {
       state.activeModule = btn.getAttribute('data-module') || 'herd';
       state.categoryFilter = '';
       state.onlyNearCalving = false;
+      state.showAddAnimalModal = false;
       state.selectedAnimalProfile = null;
       state.editingAnimal = false;
       state.weaningDetail = null;
@@ -2460,6 +2604,7 @@ async function renderShell() {
     state.profile = null;
     state.categoryFilter = '';
     state.onlyNearCalving = false;
+    state.showAddAnimalModal = false;
     state.selectedAnimalProfile = null;
     state.editingAnimal = false;
     state.weaningDetail = null;
@@ -3014,8 +3159,6 @@ async function renderShell() {
       state.session?.user?.id || null
     );
 
-    const feedbackEl = document.getElementById('module-feedback');
-
     if (!navigator.onLine) {
       await enqueueOperation({
         module: currentModule.id,
@@ -3028,14 +3171,13 @@ async function renderShell() {
       }
       await refreshPendingCount();
       resetModuleFormDefaults(formEl);
+      state.showAddAnimalModal = false;
+      const photoNote =
+        currentModule.table === 'animals' && photoFile
+          ? ' La foto no se guarda en cola offline; súbela al reconectar.'
+          : '';
+      state.lastSyncMessage = `Guardado en cola offline (IndexedDB). Aparece como Pendiente sync.${photoNote}`;
       await renderShell();
-      if (feedbackEl) {
-        const photoNote =
-          currentModule.table === 'animals' && photoFile
-            ? ' La foto no se guarda en cola offline; súbela al reconectar.'
-            : '';
-        feedbackEl.innerHTML = `<p style="margin:0;color:#92400e;font-weight:600;">Guardado en cola offline (IndexedDB). Aparece como Pendiente sync.${photoNote}</p>`;
-      }
       return;
     }
 
@@ -3067,6 +3209,7 @@ async function renderShell() {
       }
 
       resetModuleFormDefaults(formEl);
+      state.showAddAnimalModal = false;
       state.lastSyncMessage = `Registro guardado en Supabase.${photoWarning}`;
       await loadDashboardData(currentModule.table);
     } catch (err) {
@@ -3081,6 +3224,7 @@ async function renderShell() {
       }
       await refreshPendingCount();
       resetModuleFormDefaults(formEl);
+      state.showAddAnimalModal = false;
       const photoNote =
         currentModule.table === 'animals' && photoFile
           ? ' La foto no se guardó en cola offline; súbela al reconectar.'
@@ -3097,9 +3241,22 @@ async function initApp() {
   await refreshPendingCount();
 
   window.addEventListener('keydown', async (e) => {
-    if (e.key === 'Escape' && state.lightboxPhoto) {
+    if (e.key !== 'Escape' || !state.session) return;
+    if (state.lightboxPhoto) {
       state.lightboxPhoto = null;
-      if (state.session) await renderShell();
+      await renderShell();
+      return;
+    }
+    if (state.selectedAnimalProfile) {
+      state.selectedAnimalProfile = null;
+      state.editingAnimal = false;
+      state.weaningDetail = null;
+      await renderShell();
+      return;
+    }
+    if (state.showAddAnimalModal) {
+      state.showAddAnimalModal = false;
+      await renderShell();
     }
   });
 
@@ -3127,6 +3284,7 @@ async function initApp() {
       state.profile = null;
       state.categoryFilter = '';
       state.onlyNearCalving = false;
+      state.showAddAnimalModal = false;
       state.selectedAnimalProfile = null;
       state.editingAnimal = false;
       state.weaningDetail = null;
