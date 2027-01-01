@@ -1844,6 +1844,39 @@ function buildCombinedRows(currentModule) {
   return combined;
 }
 
+function bindTableRowEvents() {
+  document.querySelectorAll('[data-open-animal]').forEach((btn) => {
+    btn.onclick = async () => {
+      const animalId = btn.getAttribute('data-open-animal');
+      await openAnimalProfile(animalId, 'logbook');
+    };
+  });
+
+  document.querySelectorAll('[data-lightbox-url]').forEach((img) => {
+    img.onclick = async (e) => {
+      e.stopPropagation();
+      state.lightboxPhoto = {
+        url: img.getAttribute('data-lightbox-url') || '',
+        caption: img.getAttribute('data-lightbox-caption') || ''
+      };
+      await renderShell();
+    };
+  });
+}
+
+function refreshTableOnly(currentModule) {
+  const rows = buildCombinedRows(currentModule);
+  const countEl = document.getElementById('records-count-label');
+  if (countEl) {
+    countEl.textContent = `Registros (${rows.length})`;
+  }
+  const hostEl = document.getElementById('module-table-host');
+  if (hostEl) {
+    hostEl.innerHTML = renderTable(currentModule, rows);
+    bindTableRowEvents();
+  }
+}
+
 function renderTable(currentModule, rows) {
   const tableErr = state.tableErrors[currentModule.table];
   if (tableErr && rows.length === 0) {
@@ -2425,7 +2458,7 @@ async function renderShell() {
 
             <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
               <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
-                <strong style="color:#111827;">Registros (${rows.length})</strong>
+                <strong id="records-count-label" style="color:#111827;">Registros (${rows.length})</strong>
                 ${
                   currentModule.id === 'herd'
                     ? `<button
@@ -2481,7 +2514,9 @@ async function renderShell() {
               </div>
             </div>
 
-            ${renderTable(currentModule, rows)}
+            <div id="module-table-host">
+              ${renderTable(currentModule, rows)}
+            </div>
             ${addAnimalModalHtml}
             ${herdDrawerHtml}
           `
@@ -2494,6 +2529,8 @@ async function renderShell() {
   if (currentModule.id === 'herd') {
     enhanceLogbookDrawerWithPhotos();
   }
+
+  bindTableRowEvents();
 
   document.getElementById('open-add-animal-modal-btn')?.addEventListener('click', async () => {
     state.showAddAnimalModal = true;
@@ -2541,18 +2578,7 @@ async function renderShell() {
 
   document.getElementById('category-filter')?.addEventListener('change', (e) => {
     state.categoryFilter = e.target.value || '';
-    renderShell();
-  });
-
-  document.querySelectorAll('[data-lightbox-url]').forEach((img) => {
-    img.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      state.lightboxPhoto = {
-        url: img.getAttribute('data-lightbox-url') || '',
-        caption: img.getAttribute('data-lightbox-caption') || ''
-      };
-      await renderShell();
-    });
+    refreshTableOnly(currentModule);
   });
 
   document.getElementById('photo-lightbox')?.addEventListener('click', async (e) => {
@@ -2813,13 +2839,6 @@ async function renderShell() {
 
     return;
   }
-
-  document.querySelectorAll('[data-open-animal]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const animalId = btn.getAttribute('data-open-animal');
-      await openAnimalProfile(animalId, 'logbook');
-    });
-  });
 
   document.querySelectorAll('[data-set-profile-photo]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -3124,10 +3143,26 @@ async function renderShell() {
     });
   });
 
-  document.getElementById('table-search')?.addEventListener('input', (e) => {
-    state.searchQuery = e.target.value || '';
-    renderShell();
-  });
+  const searchInput = document.getElementById('table-search');
+  if (searchInput) {
+    let isComposing = false;
+
+    searchInput.addEventListener('compositionstart', () => {
+      isComposing = true;
+    });
+
+    searchInput.addEventListener('compositionend', (e) => {
+      isComposing = false;
+      state.searchQuery = e.target.value || '';
+      refreshTableOnly(currentModule);
+    });
+
+    searchInput.addEventListener('input', (e) => {
+      if (isComposing) return;
+      state.searchQuery = e.target.value || '';
+      refreshTableOnly(currentModule);
+    });
+  }
 
   document.getElementById('module-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
