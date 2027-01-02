@@ -223,6 +223,8 @@ const state = {
     group: 'all',
     protocolId: VACCINE_PROTOCOLS[0].id,
     selectedAnimalIds: [],
+    animalSearchQuery: '',
+    extraMedications: [],
     eventTypeFilter: '',
     searchQuery: ''
   },
@@ -1081,6 +1083,41 @@ function normalizeHealthEventType(value) {
   if (raw.includes('vet')) return 'visita_vet';
   if (raw.includes('serv') || raw.includes('reprod')) return 'servicio';
   return 'tratamiento';
+}
+
+function collectHealthMedications(formEl) {
+  if (!formEl) return [];
+  const items = [];
+  const mainProduct = String(formEl.querySelector('[name="product_name"]')?.value || '').trim();
+  const mainDose = String(formEl.querySelector('[name="dose_applied"]')?.value || '').trim();
+  const mainMilk = Number(formEl.querySelector('[name="withdrawal_milk_days"]')?.value || 0);
+  const mainMeat = Number(formEl.querySelector('[name="withdrawal_meat_days"]')?.value || 0);
+
+  if (mainProduct || mainDose) {
+    items.push({
+      product: mainProduct,
+      dose: mainDose,
+      milkDays: Number.isFinite(mainMilk) ? mainMilk : 0,
+      meatDays: Number.isFinite(mainMeat) ? mainMeat : 0
+    });
+  }
+
+  formEl.querySelectorAll('[data-med-row]').forEach((row) => {
+    const product = String(row.querySelector('[name="med_product"]')?.value || '').trim();
+    const dose = String(row.querySelector('[name="med_dose"]')?.value || '').trim();
+    const milkDays = Number(row.querySelector('[name="med_milk_days"]')?.value || 0);
+    const meatDays = Number(row.querySelector('[name="med_meat_days"]')?.value || 0);
+    if (product || dose) {
+      items.push({
+        product,
+        dose,
+        milkDays: Number.isFinite(milkDays) ? milkDays : 0,
+        meatDays: Number.isFinite(meatDays) ? meatDays : 0
+      });
+    }
+  });
+
+  return items;
 }
 
 function normalizePayloadForTable(table, payload, userId) {
@@ -2338,6 +2375,8 @@ async function renderShell() {
         selectedGroup: state.healthFormState.group,
         selectedProtocolId: state.healthFormState.protocolId,
         selectedAnimalIds: state.healthFormState.selectedAnimalIds,
+        animalSearchQuery: state.healthFormState.animalSearchQuery,
+        extraMedications: state.healthFormState.extraMedications,
         eventTypeFilter: state.healthFormState.eventTypeFilter,
         searchQuery: state.healthFormState.searchQuery,
         todayDate: todayIsoDate()
@@ -2710,6 +2749,51 @@ async function renderShell() {
       await renderShell();
     });
 
+    const animalSearchInput = document.getElementById('health-animal-search');
+    if (animalSearchInput) {
+      let composingAnimals = false;
+      const filterAnimalCards = () => {
+        const q = (animalSearchInput.value || '').trim().toLowerCase();
+        state.healthFormState.animalSearchQuery = animalSearchInput.value || '';
+        document.querySelectorAll('[data-health-animal-card]').forEach((card) => {
+          const text = (card.getAttribute('data-search-text') || '').toLowerCase();
+          card.style.display = !q || text.includes(q) ? 'flex' : 'none';
+        });
+      };
+      animalSearchInput.addEventListener('compositionstart', () => {
+        composingAnimals = true;
+      });
+      animalSearchInput.addEventListener('compositionend', () => {
+        composingAnimals = false;
+        filterAnimalCards();
+      });
+      animalSearchInput.addEventListener('input', () => {
+        if (!composingAnimals) filterAnimalCards();
+      });
+    }
+
+    document.getElementById('health-add-med-btn')?.addEventListener('click', async () => {
+      const form = document.getElementById('health-event-form');
+      const meds = collectHealthMedications(form);
+      state.healthFormState.extraMedications = [
+        ...meds.slice(1),
+        { product: '', dose: '', milkDays: 0, meatDays: 0 }
+      ];
+      await renderShell();
+    });
+
+    document.querySelectorAll('[data-remove-med-idx]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const idx = Number(btn.getAttribute('data-remove-med-idx'));
+        const form = document.getElementById('health-event-form');
+        const meds = collectHealthMedications(form);
+        state.healthFormState.extraMedications = meds
+          .slice(1)
+          .filter((_, i) => i !== idx);
+        await renderShell();
+      });
+    });
+
     document.getElementById('health-select-group-btn')?.addEventListener('click', async () => {
       state.healthFormState.selectedAnimalIds = getAnimalIdsForGroup(state.healthFormState.group);
       await renderShell();
@@ -2727,6 +2811,8 @@ async function renderShell() {
         if (chk.checked) current.add(id);
         else current.delete(id);
         state.healthFormState.selectedAnimalIds = Array.from(current);
+        const countEl = document.getElementById('health-selected-count');
+        if (countEl) countEl.textContent = String(state.healthFormState.selectedAnimalIds.length);
       });
     });
 
@@ -2761,16 +2847,45 @@ async function renderShell() {
       const scope = String(fd.get('scope') || (animalIds.length > 1 ? 'lot' : 'animal'));
       const eventDate = String(fd.get('event_date') || todayIsoDate());
       const vetName = String(fd.get('vet_name') || '').trim() || null;
-      const productName = String(fd.get('product_name') || '').trim() || null;
-      const doseApplied = String(fd.get('dose_applied') || '').trim() || null;
-      const withdrawalMilkDays = Number(fd.get('withdrawal_milk_days') || 0);
-      const withdrawalMeatDays = Number(fd.get('withdrawal_meat_days') || 0);
+
+      const meds = collectHealthMedications(e.currentTarget);
+      const productName =
+        meds.length > 0
+          ? meds.map((m) => m.product || 'Medicamento').join(' + ')
+          : String(fd.get('product_name') || '').trim() || null;
+      const doseApplied =
+        meds.length > 0
+          ? meds
+              .map((m) =>
+                m.product && m.dose ? `${m.product}: ${m.dose}` : m.dose || ''
+              )
+              .filter(Boolean)
+              .join(' | ') || null
+          : String(fd.get('dose_applied') || '').trim() || null;
+      const withdrawalMilkDays = Math.max(
+        Number(fd.get('withdrawal_milk_days') || 0),
+        ...meds.map((m) => m.milkDays || 0)
+      );
+      const withdrawalMeatDays = Math.max(
+        Number(fd.get('withdrawal_meat_days') || 0),
+        ...meds.map((m) => m.meatDays || 0)
+      );
+
       const isEmergency = fd.get('is_emergency') === '1';
       const palpationResult = String(fd.get('palpation_result') || '').trim() || null;
       const gestationRaw = String(fd.get('gestation_months') || '').trim();
       const gestationMonths = gestationRaw === '' ? null : Number(gestationRaw);
       const expectedCalvingDate = String(fd.get('expected_calving_date') || '').trim() || null;
-      const notes = String(fd.get('notes') || '').trim() || null;
+
+      const baseNotes = String(fd.get('notes') || '').trim();
+      const medsSummary =
+        meds.length > 1
+          ? `Meds: ${meds
+              .map((m) => `${m.product || 'Med'}${m.dose ? ` (${m.dose})` : ''}`)
+              .join('; ')}`
+          : '';
+      const notes = [baseNotes, medsSummary].filter(Boolean).join(' · ') || null;
+
       const photoFile = fd.get('photo_file');
       const hasHealthPhoto = photoFile instanceof File && photoFile.size > 0;
 
@@ -2827,6 +2942,7 @@ async function renderShell() {
 
         await refreshPendingCount();
         state.healthFormState.selectedAnimalIds = [];
+        state.healthFormState.extraMedications = [];
         state.lastSyncMessage = res.queued
           ? `Evento sanitario (${animalIds.length} animal(es)) guardado en cola offline.${photoWarning}`
           : `Evento sanitario guardado en Supabase (${animalIds.length} aplicación(es)).${photoWarning}`;
@@ -3289,64 +3405,4 @@ async function initApp() {
       await renderShell();
       return;
     }
-    if (state.showAddAnimalModal) {
-      state.showAddAnimalModal = false;
-      await renderShell();
-    }
-  });
-
-  window.addEventListener('online', async () => {
-    setNetworkBadge();
-    await refreshPendingCount();
-    if (state.session) {
-      await syncPendingQueue();
-    }
-  });
-
-  window.addEventListener('offline', async () => {
-    setNetworkBadge();
-    await refreshPendingCount();
-    if (state.session) await renderShell();
-  });
-
-  syncBtnEl?.addEventListener('click', () => {
-    syncPendingQueue();
-  });
-
-  supabase.auth.onAuthStateChange(async (_event, session) => {
-    state.session = session;
-    if (!session) {
-      state.profile = null;
-      state.categoryFilter = '';
-      state.onlyNearCalving = false;
-      state.showAddAnimalModal = false;
-      state.selectedAnimalProfile = null;
-      state.editingAnimal = false;
-      state.weaningDetail = null;
-      state.lightboxPhoto = null;
-      renderLogin();
-      return;
-    }
-    state.profile = await loadProfile(session.user.id);
-    await refreshPendingCount();
-    const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
-    await loadDashboardData(currentModule.table);
-  });
-
-  try {
-    const { data, error } = await supabase.auth.getSession();
-    if (error || !data?.session) {
-      renderLogin();
-      return;
-    }
-    state.session = data.session;
-    state.profile = await loadProfile(data.session.user.id);
-    const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
-    await loadDashboardData(currentModule.table);
-  } catch (err) {
-    console.error('Error al inicializar sesión:', err);
-    renderLogin('No se pudo verificar la sesión. Intenta ingresar manualmente.');
-  }
-}
-
-initApp();
+    if (state.showAdd
