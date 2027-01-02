@@ -38,6 +38,8 @@ export function renderHealthModule({
   selectedGroup = 'all',
   selectedProtocolId = VACCINE_PROTOCOLS[0]?.id || 'aftosa_vacas',
   selectedAnimalIds = [],
+  animalSearchQuery = '',
+  extraMedications = [],
   eventTypeFilter = '',
   searchQuery = '',
   todayDate = new Date().toISOString().slice(0, 10)
@@ -54,6 +56,18 @@ export function renderHealthModule({
     appsByEvent.set(key, list);
   }
 
+  const productSuggestions = Array.from(
+    new Set(
+      [
+        ...VACCINE_PROTOCOLS.map((p) => p.productName),
+        ...(events || []).map((ev) => ev.product_name)
+      ]
+        .flatMap((v) => String(v || '').split('+'))
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  ).sort((a, b) => a.localeCompare(b, 'es'));
+
   const activeProtocol =
     VACCINE_PROTOCOLS.find((p) => p.id === selectedProtocolId) || VACCINE_PROTOCOLS[0];
 
@@ -65,6 +79,8 @@ export function renderHealthModule({
     if (!selectedGroup || selectedGroup === 'all') return true;
     return classifyAnimalGroup(a) === selectedGroup;
   });
+
+  const animalQ = String(animalSearchQuery || '').trim().toLowerCase();
 
   const q = String(searchQuery || '').trim().toLowerCase();
   const filteredEvents = (events || []).filter((ev) => {
@@ -86,8 +102,16 @@ export function renderHealthModule({
   const defaultMilkWithdrawal = isVaccine ? activeProtocol?.withdrawalMilkDays ?? 0 : 0;
   const defaultMeatWithdrawal = isVaccine ? activeProtocol?.withdrawalMeatDays ?? 0 : 0;
 
+  const extras = Array.isArray(extraMedications) ? extraMedications : [];
+
   return `
     <div style="display:flex;flex-direction:column;gap:18px;">
+      <datalist id="health-products-datalist">
+        ${productSuggestions
+          .map((prod) => `<option value="${escapeHtml(prod)}"></option>`)
+          .join('')}
+      </datalist>
+
       <form
         id="health-event-form"
         style="padding:16px;border:1px solid #d1d5db;border-radius:10px;background:#f9fafb;display:flex;flex-direction:column;gap:14px;"
@@ -186,55 +210,144 @@ export function renderHealthModule({
             : ''
         }
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;">
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-            Producto / Biológico
-            <input
-              name="product_name"
-              type="text"
-              value="${escapeHtml(defaultProduct)}"
-              placeholder="Ej. Diclovet / Antiaftosa"
-              ${canWrite ? '' : 'disabled'}
-              style="padding:9px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
-            />
-          </label>
+        <div style="border:1px solid #e5e7eb;border-radius:8px;background:#fff;padding:12px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+            <strong style="font-size:13px;color:#14532d;">Medicamentos / Biológicos en esta bitácora</strong>
+            ${
+              canWrite
+                ? `<button
+                    id="health-add-med-btn"
+                    type="button"
+                    style="padding:5px 11px;border:1px solid #166534;border-radius:6px;background:#f0fdf4;color:#166534;font-size:12px;font-weight:700;cursor:pointer;"
+                  >
+                    + Agregar medicamento
+                  </button>`
+                : ''
+            }
+          </div>
 
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-            Dosis / Vía
-            <input
-              name="dose_applied"
-              type="text"
-              value="${escapeHtml(defaultDose)}"
-              placeholder="Ej. 5 ml IM"
-              ${canWrite ? '' : 'disabled'}
-              style="padding:9px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
-            />
-          </label>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px;">
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+              Producto / Biológico #1
+              <input
+                name="product_name"
+                type="text"
+                list="health-products-datalist"
+                value="${escapeHtml(defaultProduct)}"
+                placeholder="Ej. Diclovet / Antiaftosa"
+                ${canWrite ? '' : 'disabled'}
+                style="padding:8px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
+              />
+            </label>
 
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-            Retiro leche (días)
-            <input
-              name="withdrawal_milk_days"
-              type="number"
-              min="0"
-              value="${escapeHtml(defaultMilkWithdrawal)}"
-              ${canWrite ? '' : 'disabled'}
-              style="padding:9px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
-            />
-          </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+              Dosis / Vía
+              <input
+                name="dose_applied"
+                type="text"
+                value="${escapeHtml(defaultDose)}"
+                placeholder="Ej. 5 ml IM"
+                ${canWrite ? '' : 'disabled'}
+                style="padding:8px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
+              />
+            </label>
 
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-            Retiro carne (días)
-            <input
-              name="withdrawal_meat_days"
-              type="number"
-              min="0"
-              value="${escapeHtml(defaultMeatWithdrawal)}"
-              ${canWrite ? '' : 'disabled'}
-              style="padding:9px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
-            />
-          </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+              Retiro leche (días)
+              <input
+                name="withdrawal_milk_days"
+                type="number"
+                min="0"
+                value="${escapeHtml(defaultMilkWithdrawal)}"
+                ${canWrite ? '' : 'disabled'}
+                style="padding:8px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
+              />
+            </label>
 
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:600;">
+              Retiro carne (días)
+              <input
+                name="withdrawal_meat_days"
+                type="number"
+                min="0"
+                value="${escapeHtml(defaultMeatWithdrawal)}"
+                ${canWrite ? '' : 'disabled'}
+                style="padding:8px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
+              />
+            </label>
+          </div>
+
+          ${extras
+            .map(
+              (med, idx) => `
+            <div
+              data-med-row
+              style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr)) auto;gap:8px;align-items:end;padding-top:8px;border-top:1px dashed #e5e7eb;"
+            >
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+                Medicamento #${idx + 2}
+                <input
+                  name="med_product"
+                  type="text"
+                  list="health-products-datalist"
+                  value="${escapeHtml(med?.product || '')}"
+                  placeholder="Ej. Flunixin / Ivermectina"
+                  ${canWrite ? '' : 'disabled'}
+                  style="padding:8px 9px;border:1px solid #9ca3af;border-radius:7px;background:#fff;"
+                />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+                Dosis / Vía
+                <input
+                  name="med_dose"
+                  type="text"
+                  value="${escapeHtml(med?.dose || '')}"
+                  placeholder="Ej. 10 ml IV"
+                  ${canWrite ? '' : 'disabled'}
+                  style="padding:8px 9px;border:1px solid #9ca3af;border-radius:7px;background:#fff;"
+                />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+                Retiro leche (d)
+                <input
+                  name="med_milk_days"
+                  type="number"
+                  min="0"
+                  value="${escapeHtml(med?.milkDays ?? 0)}"
+                  ${canWrite ? '' : 'disabled'}
+                  style="padding:8px 9px;border:1px solid #9ca3af;border-radius:7px;background:#fff;"
+                />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;">
+                Retiro carne (d)
+                <input
+                  name="med_meat_days"
+                  type="number"
+                  min="0"
+                  value="${escapeHtml(med?.meatDays ?? 0)}"
+                  ${canWrite ? '' : 'disabled'}
+                  style="padding:8px 9px;border:1px solid #9ca3af;border-radius:7px;background:#fff;"
+                />
+              </label>
+              ${
+                canWrite
+                  ? `<button
+                      type="button"
+                      data-remove-med-idx="${idx}"
+                      title="Quitar medicamento"
+                      style="padding:8px 10px;border:1px solid #fca5a5;border-radius:7px;background:#fef2f2;color:#991b1b;font-weight:700;cursor:pointer;"
+                    >
+                      ×
+                    </button>`
+                  : ''
+              }
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;">
           <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
             Urgencia
             <select
@@ -328,7 +441,14 @@ export function renderHealthModule({
                 `;
               }).join('')}
             </div>
-            <div style="display:flex;gap:6px;">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+              <input
+                id="health-animal-search"
+                type="search"
+                value="${escapeHtml(animalSearchQuery)}"
+                placeholder="Buscar animal por nombre o arete..."
+                style="min-width:210px;padding:6px 10px;border:1px solid #9ca3af;border-radius:6px;font-size:12px;background:#fff;"
+              />
               <button
                 id="health-select-group-btn"
                 type="button"
@@ -353,10 +473,17 @@ export function renderHealthModule({
                     .map((a) => {
                       const idStr = String(a.id);
                       const checked = selectedSet.has(idStr);
+                      const searchText = `${a.code || ''} ${a.name || ''} ${a.category || ''}`.trim();
+                      const hiddenBySearch =
+                        animalQ && !searchText.toLowerCase().includes(animalQ);
                       return `
-                        <label style="display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid #e5e7eb;border-radius:6px;font-size:12.5px;cursor:pointer;background:${
-                          checked ? '#f0fdf4' : '#fff'
-                        };">
+                        <label
+                          data-health-animal-card
+                          data-search-text="${escapeHtml(searchText)}"
+                          style="display:${hiddenBySearch ? 'none' : 'flex'};align-items:center;gap:6px;padding:6px 8px;border:1px solid #e5e7eb;border-radius:6px;font-size:12.5px;cursor:pointer;background:${
+                            checked ? '#f0fdf4' : '#fff'
+                          };"
+                        >
                           <input
                             type="checkbox"
                             data-health-animal-id="${escapeHtml(idStr)}"
