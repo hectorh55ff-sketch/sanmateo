@@ -12,6 +12,7 @@ import {
 } from './core/permissions.js';
 import { createAdminController } from './modules/admin.js';
 import {
+  deleteAnimalPhoto,
   getAnimalProfile,
   recordWeaning,
   setAnimalStatus,
@@ -3306,6 +3307,70 @@ async function initApp() {
   setNetworkBadge();
   await loadCategories();
   await refreshPendingCount();
+
+  if (!document.body.dataset.deletePhotoDelegated) {
+    document.body.dataset.deletePhotoDelegated = '1';
+
+    document.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-delete-photo-url]');
+      if (!btn) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (!can('herd.write')) {
+        state.lastSyncMessage = 'Sin permiso (herd.write) para eliminar fotos.';
+        if (state.session) await renderShell();
+        return;
+      }
+
+      const animalId = state.selectedAnimalProfile?.animal?.id;
+      const photoId = btn.getAttribute('data-delete-photo-id') || null;
+      const storagePath = btn.getAttribute('data-delete-photo-path') || null;
+      const photoUrl = btn.getAttribute('data-delete-photo-url') || null;
+      if (!animalId || !photoUrl) return;
+
+      if (!navigator.onLine) {
+        state.lastSyncMessage = 'Sin conexión: conéctate a internet para eliminar fotos.';
+        if (state.session) await renderShell();
+        return;
+      }
+
+      if (!window.confirm('¿Seguro que deseas eliminar esta foto?')) return;
+
+      btn.disabled = true;
+      try {
+        await deleteAnimalPhoto(supabase, {
+          animalId,
+          photoId,
+          storagePath,
+          photoUrl
+        });
+
+        const currentLog = Array.isArray(state.auditLogByAnimal[animalId])
+          ? state.auditLogByAnimal[animalId]
+          : [];
+        const cleanUrl = String(photoUrl).split('?')[0];
+        state.auditLogByAnimal = {
+          ...state.auditLogByAnimal,
+          [animalId]: currentLog.filter((entry) => {
+            const entryUrl = resolvePhotoUrlFromRecord(entry);
+            return !entryUrl || String(entryUrl).split('?')[0] !== cleanUrl;
+          })
+        };
+        saveAuditLog(state.auditLogByAnimal);
+
+        state.lastSyncMessage = 'Foto eliminada correctamente.';
+        await loadDashboardData('animals', { skipRender: true });
+        await openAnimalProfile(animalId, 'photos');
+      } catch (err) {
+        state.lastSyncMessage = `No se pudo eliminar la foto: ${err?.message || err}`;
+        if (state.session) await renderShell();
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
 
   window.addEventListener('keydown', async (e) => {
     if (e.key !== 'Escape' || !state.session) return;
