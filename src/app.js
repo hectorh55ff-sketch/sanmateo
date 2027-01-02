@@ -267,7 +267,10 @@ const adminController = createAdminController({
     if (pendingBadgeEl) {
       pendingBadgeEl.textContent = 'Pendientes: 0';
     }
-  }
+  },
+  onAddCategory: addCategory,
+  onRenameCategory: renameCategory,
+  onDeleteCategory: deleteCategory
 });
 
 function loadJsonStorage(key, fallback) {
@@ -2201,60 +2204,6 @@ function renderFieldInput(field) {
   `;
 }
 
-function renderCategoriesManager() {
-  return `
-    <section style="margin-top:20px;padding:16px;border:1px solid #d1d5db;border-radius:10px;background:#f9fafb;">
-      <h3 style="margin:0 0 8px;color:#14532d;">Categorías de animales (desplegable en Rebaño)</h3>
-      <form id="add-category-form" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-        <input
-          id="new-category-name"
-          type="text"
-          required
-          placeholder="Nueva categoría (ej. Vacona, Maute levante)"
-          style="flex:1;min-width:220px;padding:9px 12px;border:1px solid #9ca3af;border-radius:8px;background:#fff;"
-        />
-        <button
-          type="submit"
-          style="padding:9px 14px;background:#166534;color:#fff;border:none;border-radius:8px;font-weight:700;cursor:pointer;"
-        >
-          Agregar categoría
-        </button>
-      </form>
-      <div style="display:flex;flex-direction:column;gap:8px;">
-        ${state.categories
-          .map(
-            (cat, idx) => `
-          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;background:#fff;padding:8px 10px;border:1px solid #e5e7eb;border-radius:8px;">
-            <input
-              type="text"
-              data-category-input="${idx}"
-              value="${escapeHtml(cat)}"
-              style="flex:1;min-width:180px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;"
-            />
-            <button
-              type="button"
-              data-save-category="${escapeHtml(cat)}"
-              data-category-idx="${idx}"
-              style="padding:6px 10px;background:#ca8a04;color:#111827;border:none;border-radius:6px;font-weight:600;cursor:pointer;"
-            >
-              Guardar
-            </button>
-            <button
-              type="button"
-              data-delete-category="${escapeHtml(cat)}"
-              style="padding:6px 10px;background:#fee2e2;color:#991b1b;border:1px solid #fecaca;border-radius:6px;font-weight:600;cursor:pointer;"
-            >
-              Quitar
-            </button>
-          </div>
-        `
-          )
-          .join('')}
-      </div>
-    </section>
-  `;
-}
-
 function resetModuleFormDefaults(formEl) {
   formEl.reset();
   const dateInput = formEl.querySelector('input[type="date"]');
@@ -2459,7 +2408,7 @@ async function renderShell() {
 
       ${
         isAdminModule
-          ? `<div id="admin-mount"></div>${renderCategoriesManager()}`
+          ? `<div id="admin-mount"></div>`
           : isHealthModule
             ? `${
                 !canWriteCurrent
@@ -2683,39 +2632,6 @@ async function renderShell() {
       await adminController.loadAdminData();
       adminController.render(adminMount);
     }
-
-    document.getElementById('add-category-form')?.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const input = document.getElementById('new-category-name');
-      const val = input?.value?.trim() || '';
-      if (!val) return;
-      await addCategory(val);
-      state.lastSyncMessage = `Categoría "${val}" agregada.`;
-      await renderShell();
-    });
-
-    document.querySelectorAll('[data-save-category]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const oldName = btn.getAttribute('data-save-category') || '';
-        const idx = btn.getAttribute('data-category-idx');
-        const input = document.querySelector(`[data-category-input="${idx}"]`);
-        const newName = input?.value?.trim() || '';
-        if (!newName) return;
-        await renameCategory(oldName, newName);
-        state.lastSyncMessage = `Categoría actualizada a "${newName}".`;
-        await renderShell();
-      });
-    });
-
-    document.querySelectorAll('[data-delete-category]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const name = btn.getAttribute('data-delete-category') || '';
-        await deleteCategory(name);
-        state.lastSyncMessage = `Categoría "${name}" eliminada.`;
-        await renderShell();
-      });
-    });
-
     return;
   }
 
