@@ -29,16 +29,48 @@ function esc(v) {
     .replace(/"/g, '&quot;');
 }
 
-export function createAdminController({ getState, setFeedback, onRefreshAll, onClearOfflineDb }) {
+function summarizeRecord(table, r = {}) {
+  if (table === 'animals') {
+    return [r.code || 'Sin arete', r.name, r.category, r.status].filter(Boolean).join(' · ');
+  }
+  if (table === 'milk_records') {
+    return [r.milk_date, r.shift, r.liters != null ? `${r.liters} L` : '', r.notes]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  if (table === 'finance_transactions') {
+    return [r.tx_date, r.tx_type, r.description, r.amount_usd != null ? `$${r.amount_usd}` : '']
+      .filter(Boolean)
+      .join(' · ');
+  }
+  if (table === 'paddocks') {
+    return [r.name, r.forage_type, r.status].filter(Boolean).join(' · ');
+  }
+  if (table === 'health_events') {
+    return [r.event_date, r.event_type, r.product_name, r.vet_name].filter(Boolean).join(' · ');
+  }
+  return r.code || r.name || r.description || r.event_type || r.liters || 'Registro';
+}
+
+export function createAdminController({
+  getState,
+  setFeedback,
+  onRefreshAll,
+  onClearOfflineDb,
+  onAddCategory,
+  onRenameCategory,
+  onDeleteCategory
+}) {
   let subTab = 'users';
   let profiles = [];
   let permissions = [];
   let permissionRoleFilter = 'encargado';
   let settings = {};
   let auditLogs = [];
-  let purgeTable = 'paddocks';
+  let purgeTable = 'milk_records';
   let purgeRows = [];
   let loading = false;
+  let loadingPurge = false;
 
   async function loadAdminData() {
     loading = true;
@@ -98,7 +130,7 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
       : 'Massai, Cuba 22, Mombaza, Bermuda, BRS Capiaçu';
 
     container.innerHTML = `
-      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #e5e7eb;">
         ${[
           ['users', 'Usuarios y Roles'],
           ['permissions', 'Permisos'],
@@ -108,20 +140,37 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
         ]
           .map(
             ([id, label]) => `
-          <button type="button" data-admin-tab="${id}" style="padding:8px 12px;border-radius:8px;border:1px solid #14532d;cursor:pointer;font-weight:600;background:${
-              subTab === id ? '#14532d' : '#ffffff'
-            };color:${subTab === id ? '#ffffff' : '#14532d'};">${esc(label)}</button>
+          <button
+            type="button"
+            data-admin-tab="${id}"
+            style="padding:7px 12px;border-radius:999px;border:1px solid ${
+              subTab === id ? '#14532d' : '#d1d5db'
+            };cursor:pointer;font-size:13px;font-weight:600;background:${
+              subTab === id ? '#f0fdf4' : '#ffffff'
+            };color:${subTab === id ? '#14532d' : '#374151'};"
+          >${esc(label)}</button>
         `
           )
           .join('')}
       </div>
-      <div id="admin-subview">${loading ? '<p>Cargando panel...</p>' : renderSubView(farm, foragesText, state)}</div>
+      <div id="admin-subview">${
+        loading
+          ? '<p style="color:#4b5563;font-size:13px;">Cargando panel administrativo...</p>'
+          : renderSubView(farm, foragesText, state)
+      }</div>
     `;
 
     container.querySelectorAll('[data-admin-tab]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         subTab = btn.getAttribute('data-admin-tab') || 'users';
         await loadAdminData();
+        if (subTab === 'audit') {
+          loadingPurge = true;
+          render(container);
+          await onRefreshAll(purgeTable);
+          purgeRows = getState().rowsByTable?.[purgeTable] || [];
+          loadingPurge = false;
+        }
         render(container);
       });
     });
@@ -248,24 +297,78 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
     }
 
     if (subTab === 'settings') {
+      const categories = Array.isArray(state.categories) ? state.categories : [];
       return `
-        <form id="admin-settings-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;max-width:780px;">
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-            Nombre de la finca
-            <input name="farm_name" value="${esc(farm.name)}" style="padding:9px;border:1px solid #9ca3af;border-radius:8px;" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
-            Tasa referencia USD → VES
-            <input name="usd_ves_rate" type="number" step="any" value="${esc(farm.usd_ves_rate ?? '')}" placeholder="Ej. 52.5" style="padding:9px;border:1px solid #9ca3af;border-radius:8px;" />
-          </label>
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;grid-column:1/-1;">
-            Catálogo de forrajes (separados por coma)
-            <input name="forages" value="${esc(foragesText)}" style="padding:9px;border:1px solid #9ca3af;border-radius:8px;" />
-          </label>
-          <div style="grid-column:1/-1;">
-            <button type="submit" style="padding:10px 16px;background:#ca8a04;color:#111827;border:none;border-radius:8px;font-weight:700;cursor:pointer;">Guardar parámetros</button>
-          </div>
-        </form>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px;align-items:start;">
+          <form id="admin-settings-form" style="display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb;">
+            <h3 style="margin:0;color:#14532d;font-size:15px;">Parámetros de la finca</h3>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+              Nombre de la finca
+              <input name="farm_name" value="${esc(farm.name)}" style="padding:9px;border:1px solid #9ca3af;border-radius:8px;background:#fff;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+              Tasa referencia USD → VES
+              <input name="usd_ves_rate" type="number" step="any" value="${esc(farm.usd_ves_rate ?? '')}" placeholder="Ej. 52.5" style="padding:9px;border:1px solid #9ca3af;border-radius:8px;background:#fff;" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;">
+              Catálogo de forrajes (separados por coma)
+              <input name="forages" value="${esc(foragesText)}" style="padding:9px;border:1px solid #9ca3af;border-radius:8px;background:#fff;" />
+            </label>
+            <div>
+              <button type="submit" style="padding:9px 16px;background:#ca8a04;color:#111827;border:none;border-radius:8px;font-weight:700;cursor:pointer;">Guardar parámetros</button>
+            </div>
+          </form>
+
+          <section style="padding:16px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb;">
+            <h3 style="margin:0 0 10px;color:#14532d;font-size:15px;">Categorías de animales (${categories.length})</h3>
+            <form id="add-category-form" style="display:flex;gap:8px;margin-bottom:12px;">
+              <input
+                id="new-category-name"
+                type="text"
+                required
+                placeholder="Ej. Vacona, Maute levante"
+                style="flex:1;padding:8px 10px;border:1px solid #9ca3af;border-radius:8px;background:#fff;font-size:13px;"
+              />
+              <button
+                type="submit"
+                style="padding:8px 12px;background:#166534;color:#fff;border:none;border-radius:8px;font-weight:700;font-size:13px;cursor:pointer;white-space:nowrap;"
+              >
+                + Agregar
+              </button>
+            </form>
+            <div style="display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto;">
+              ${categories
+                .map(
+                  (cat, idx) => `
+                <div style="display:flex;gap:6px;align-items:center;background:#fff;padding:6px 8px;border:1px solid #e5e7eb;border-radius:8px;">
+                  <input
+                    type="text"
+                    data-category-input="${idx}"
+                    value="${esc(cat)}"
+                    style="flex:1;padding:5px 8px;border:1px solid #cbd5e1;border-radius:6px;font-size:13px;"
+                  />
+                  <button
+                    type="button"
+                    data-save-category="${esc(cat)}"
+                    data-category-idx="${idx}"
+                    style="padding:5px 9px;background:#ca8a04;color:#111827;border:none;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;"
+                  >
+                    Guardar
+                  </button>
+                  <button
+                    type="button"
+                    data-delete-category="${esc(cat)}"
+                    style="padding:5px 9px;background:#fee2e2;color:#991b1b;border:1px solid #fecaca;border-radius:6px;font-size:12px;font-weight:600;cursor:pointer;"
+                  >
+                    Quitar
+                  </button>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </section>
+        </div>
       `;
     }
 
@@ -284,61 +387,97 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
       `;
     }
 
+    const tableErr = state.tableErrors?.[purgeTable] || '';
     return `
-      <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px;">
-        <label style="font-size:13px;font-weight:600;">
-          Tabla a inspeccionar:
-          <select id="admin-purge-table" style="padding:7px;border:1px solid #9ca3af;border-radius:8px;margin-left:6px;">
-            ${[
-              ['animals', 'Rebaño (animals)'],
-              ['milk_records', 'Ordeño (milk_records)'],
-              ['finance_transactions', 'Finanzas (finance_transactions)'],
-              ['paddocks', 'Potreros (paddocks)'],
-              ['health_events', 'Salud (health_events)']
-            ]
-              .map(([t, l]) => `<option value="${t}" ${purgeTable === t ? 'selected' : ''}>${l}</option>`)
-              .join('')}
-          </select>
-        </label>
-      </div>
-      <div style="overflow-x:auto;border:1px solid #e5e7eb;border-radius:10px;margin-bottom:18px;">
-        <table style="width:100%;border-collapse:collapse;font-size:13px;">
-          <thead><tr style="background:#f3f4f6;text-align:left;"><th style="padding:9px;">ID</th><th style="padding:9px;">Resumen</th><th style="padding:9px;">Acción</th></tr></thead>
-          <tbody>
-            ${(purgeRows || [])
-              .slice(0, 25)
-              .map(
-                (r) => `
-              <tr>
-                <td style="padding:8px 9px;border-top:1px solid #f3f4f6;font-family:monospace;">${esc(String(r.id).slice(0, 8))}…</td>
-                <td style="padding:8px 9px;border-top:1px solid #f3f4f6;">${esc(
-                  r.code || r.name || r.description || r.event_type || r.liters || ''
-                )}</td>
-                <td style="padding:8px 9px;border-top:1px solid #f3f4f6;">
-                  <button type="button" data-delete-id="${esc(r.id)}" style="padding:5px 10px;background:#fee2e2;color:#991b1b;border:1px solid #fecaca;border-radius:6px;cursor:pointer;font-weight:600;">Eliminar</button>
-                </td>
-              </tr>
-            `
-              )
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-      <h4 style="margin:0 0 8px;color:#111827;">Bitácora reciente</h4>
-      <div style="font-size:12px;color:#374151;border:1px solid #e5e7eb;border-radius:8px;padding:10px;max-height:180px;overflow:auto;">
-        ${
-          auditLogs.length === 0
-            ? 'Sin eventos registrados aún.'
-            : auditLogs
+      <section style="margin-bottom:20px;">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
+          <label style="font-size:13px;font-weight:600;">
+            Tabla a inspeccionar:
+            <select id="admin-purge-table" style="padding:7px 10px;border:1px solid #9ca3af;border-radius:8px;margin-left:6px;background:#fff;">
+              ${[
+                ['animals', 'Rebaño (animals)'],
+                ['milk_records', 'Ordeño (milk_records)'],
+                ['finance_transactions', 'Finanzas (finance_transactions)'],
+                ['paddocks', 'Potreros (paddocks)'],
+                ['health_events', 'Salud (health_events)']
+              ]
                 .map(
-                  (log) =>
-                    `<div><strong>${esc(log.action)}</strong> · ${esc(log.target_table)} · ${esc(
-                      new Date(log.created_at).toLocaleString('es-VE')
-                    )}</div>`
+                  ([t, l]) =>
+                    `<option value="${t}" ${purgeTable === t ? 'selected' : ''}>${l}</option>`
                 )
-                .join('')
-        }
-      </div>
+                .join('')}
+            </select>
+          </label>
+          <span style="font-size:12px;color:#4b5563;">Mostrando ${(purgeRows || []).slice(0, 25).length} de ${(purgeRows || []).length} registro(s)</span>
+        </div>
+
+        <div style="overflow-x:auto;border:1px solid #e5e7eb;border-radius:10px;">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead>
+              <tr style="background:#f3f4f6;text-align:left;">
+                <th style="padding:9px;">ID</th>
+                <th style="padding:9px;">Resumen</th>
+                <th style="padding:9px;text-align:right;">Acción</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                loadingPurge
+                  ? `<tr><td colspan="3" style="padding:14px;text-align:center;color:#6b7280;">Cargando registros de ${esc(purgeTable)}...</td></tr>`
+                  : tableErr
+                    ? `<tr><td colspan="3" style="padding:14px;color:#991b1b;background:#fef2f2;">Error al cargar ${esc(purgeTable)}: ${esc(tableErr)}</td></tr>`
+                    : (purgeRows || []).length === 0
+                      ? `<tr><td colspan="3" style="padding:14px;text-align:center;color:#6b7280;">No hay registros en <strong>${esc(purgeTable)}</strong>.</td></tr>`
+                      : (purgeRows || [])
+                          .slice(0, 25)
+                          .map(
+                            (r) => `
+                        <tr>
+                          <td style="padding:8px 9px;border-top:1px solid #f3f4f6;font-family:monospace;white-space:nowrap;">${esc(
+                            String(r.id).slice(0, 8)
+                          )}…</td>
+                          <td style="padding:8px 9px;border-top:1px solid #f3f4f6;">${esc(
+                            summarizeRecord(purgeTable, r)
+                          )}</td>
+                          <td style="padding:8px 9px;border-top:1px solid #f3f4f6;text-align:right;white-space:nowrap;">
+                            <button type="button" data-delete-id="${esc(
+                              r.id
+                            )}" style="padding:5px 10px;background:#fee2e2;color:#991b1b;border:1px solid #fecaca;border-radius:6px;cursor:pointer;font-weight:600;">Eliminar</button>
+                          </td>
+                        </tr>
+                      `
+                          )
+                          .join('')
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h4 style="margin:0 0 8px;color:#111827;">Bitácora de auditoría reciente (${auditLogs.length})</h4>
+        <div style="font-size:12.5px;color:#374151;border:1px solid #e5e7eb;border-radius:8px;padding:10px;max-height:200px;overflow:auto;background:#f9fafb;display:flex;flex-direction:column;gap:6px;">
+          ${
+            auditLogs.length === 0
+              ? '<span style="color:#6b7280;">Sin eventos registrados aún.</span>'
+              : auditLogs
+                  .map(
+                    (log) => `
+                  <div style="padding-bottom:6px;border-bottom:1px solid #e5e7eb;">
+                    <strong>${esc(log.action || 'evento')}</strong> · <span>${esc(
+                      log.target_table || '—'
+                    )}</span>
+                    ${log.target_id ? ` · <code>${esc(String(log.target_id).slice(0, 8))}</code>` : ''}
+                    <div style="font-size:11.5px;color:#6b7280;">${esc(
+                      log.created_at ? new Date(log.created_at).toLocaleString('es-VE') : '—'
+                    )}</div>
+                  </div>
+                `
+                  )
+                  .join('')
+          }
+        </div>
+      </section>
     `;
   }
 
@@ -439,6 +578,39 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
       }
     });
 
+    container.querySelector('#add-category-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = container.querySelector('#new-category-name');
+      const val = input?.value?.trim() || '';
+      if (!val || !onAddCategory) return;
+      await onAddCategory(val);
+      setFeedback(`Categoría "${val}" agregada.`);
+      render(container);
+    });
+
+    container.querySelectorAll('[data-save-category]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const oldName = btn.getAttribute('data-save-category') || '';
+        const idx = btn.getAttribute('data-category-idx');
+        const input = container.querySelector(`[data-category-input="${idx}"]`);
+        const newName = input?.value?.trim() || '';
+        if (!newName || !onRenameCategory) return;
+        await onRenameCategory(oldName, newName);
+        setFeedback(`Categoría actualizada a "${newName}".`);
+        render(container);
+      });
+    });
+
+    container.querySelectorAll('[data-delete-category]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const name = btn.getAttribute('data-delete-category') || '';
+        if (!name || !onDeleteCategory) return;
+        await onDeleteCategory(name);
+        setFeedback(`Categoría "${name}" eliminada.`);
+        render(container);
+      });
+    });
+
     container.querySelector('#admin-clear-db-btn')?.addEventListener('click', async () => {
       await onClearOfflineDb();
       const refreshedOps = await getPendingOperations().catch(() => []);
@@ -449,8 +621,11 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
 
     container.querySelector('#admin-purge-table')?.addEventListener('change', async (e) => {
       purgeTable = e.target.value;
+      loadingPurge = true;
+      render(container);
       await onRefreshAll(purgeTable);
       purgeRows = getState().rowsByTable?.[purgeTable] || [];
+      loadingPurge = false;
       render(container);
     });
 
@@ -458,6 +633,10 @@ export function createAdminController({ getState, setFeedback, onRefreshAll, onC
       btn.addEventListener('click', async () => {
         const id = btn.getAttribute('data-delete-id');
         if (!id) return;
+        const confirmed = window.confirm(
+          `¿Seguro que deseas eliminar este registro de "${purgeTable}"?`
+        );
+        if (!confirmed) return;
         try {
           await deleteRemoteRecord(purgeTable, id, state.session?.user?.id);
           setFeedback(`Registro eliminado de ${purgeTable}.`);
