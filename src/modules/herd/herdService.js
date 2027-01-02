@@ -205,12 +205,13 @@ export async function deleteAnimalPhoto(
 ) {
   if (!animalId) throw new Error('Falta animalId para eliminar la foto.');
 
+  const cleanUrl = photoUrl ? String(photoUrl).split('?')[0].trim() : '';
   let resolvedPath = storagePath
     ? String(storagePath).replace(/^animal-photos\//, '').trim()
     : '';
 
-  if (!resolvedPath && photoUrl && String(photoUrl).includes('/animal-photos/')) {
-    resolvedPath = String(photoUrl).split('/animal-photos/')[1]?.split('?')[0] || '';
+  if (!resolvedPath && cleanUrl.includes('/animal-photos/')) {
+    resolvedPath = cleanUrl.split('/animal-photos/')[1] || '';
   }
 
   if (resolvedPath) {
@@ -218,22 +219,49 @@ export async function deleteAnimalPhoto(
       .from(PHOTO_BUCKET)
       .remove([resolvedPath]);
     if (storageErr) {
-      console.warn('No se pudo borrar del bucket:', storageErr.message);
+      console.warn('Storage remove:', storageErr.message);
     }
   }
 
+  let deletedRows = [];
   if (photoId && !String(photoId).startsWith('local-')) {
-    const { error: dbErr } = await supabase
+    const { data, error } = await supabase
       .from('animal_photos')
       .delete()
-      .eq('id', photoId);
-    if (dbErr) throw dbErr;
-  } else if (resolvedPath) {
-    await supabase
+      .eq('id', photoId)
+      .select('id');
+    if (error) throw error;
+    deletedRows = data || [];
+  }
+
+  if (!deletedRows.length && resolvedPath) {
+    const { data, error } = await supabase
       .from('animal_photos')
       .delete()
       .eq('animal_id', animalId)
-      .eq('storage_path', resolvedPath);
+      .eq('storage_path', resolvedPath)
+      .select('id');
+    if (error) throw error;
+    deletedRows = data || [];
+  }
+
+  if (!deletedRows.length && cleanUrl) {
+    const { data, error } = await supabase
+      .from('animal_photos')
+      .delete()
+      .eq('animal_id', animalId)
+      .eq('public_url', cleanUrl)
+      .select('id');
+    if (error) throw error;
+    deletedRows = data || [];
+  }
+
+  if (cleanUrl) {
+    await supabase
+      .from('animal_logbook')
+      .delete()
+      .eq('animal_id', animalId)
+      .eq('photo_url', cleanUrl);
   }
 
   const { data: animalRow } = await supabase
@@ -242,10 +270,11 @@ export async function deleteAnimalPhoto(
     .eq('id', animalId)
     .maybeSingle();
 
+  const currentClean = String(animalRow?.current_photo_url || '').split('?')[0];
   const isCurrent =
-    animalRow?.current_photo_url &&
-    ((photoUrl && animalRow.current_photo_url === photoUrl) ||
-      (resolvedPath && String(animalRow.current_photo_url).includes(resolvedPath)));
+    currentClean &&
+    ((cleanUrl && currentClean === cleanUrl) ||
+      (resolvedPath && currentClean.includes(resolvedPath)));
 
   if (isCurrent) {
     const { data: remaining } = await supabase
@@ -256,11 +285,12 @@ export async function deleteAnimalPhoto(
       .limit(1);
 
     const nextUrl = remaining?.[0]?.public_url || null;
-    await supabase
+    const { error: updErr } = await supabase
       .from('animals')
       .update({ current_photo_url: nextUrl })
       .eq('id', animalId);
+    if (updErr) throw updErr;
   }
 
-  return true;
+  return { deletedCount: deletedRows.length, removedPath: resolvedPath };
 }
