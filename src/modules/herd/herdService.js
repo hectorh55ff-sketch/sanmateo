@@ -1,6 +1,27 @@
 import { enqueueOperation } from '../../core/offlineQueue.js';
 
 const PHOTO_BUCKET = 'animal-photos';
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isValidUuid(value) {
+  return UUID_RE.test(String(value || '').trim());
+}
+
+function normalizeStoragePath(storagePath, photoUrl) {
+  let clean = String(storagePath || '').trim();
+  if (!clean && photoUrl) {
+    const match = String(photoUrl).split('?')[0].match(/\/animal-photos\/(.+)$/i);
+    if (match?.[1]) {
+      try {
+        clean = decodeURIComponent(match[1]);
+      } catch {
+        clean = match[1];
+      }
+    }
+  }
+  return clean.replace(/^animal-photos\//i, '').replace(/^\/+/, '');
+}
 
 export async function getAnimalProfile(supabase, animalId) {
   if (!animalId) throw new Error('Falta animalId para cargar la ficha.');
@@ -206,13 +227,9 @@ export async function deleteAnimalPhoto(
   if (!animalId) throw new Error('Falta animalId para eliminar la foto.');
 
   const cleanUrl = photoUrl ? String(photoUrl).split('?')[0].trim() : '';
-  let resolvedPath = storagePath
-    ? String(storagePath).replace(/^animal-photos\//, '').trim()
-    : '';
-
-  if (!resolvedPath && cleanUrl.includes('/animal-photos/')) {
-    resolvedPath = cleanUrl.split('/animal-photos/')[1] || '';
-  }
+  const resolvedPath = normalizeStoragePath(storagePath, cleanUrl);
+  const cleanPhotoId = String(photoId || '').trim();
+  const hasDbUuid = isValidUuid(cleanPhotoId);
 
   if (resolvedPath) {
     const { error: storageErr } = await supabase.storage
@@ -224,11 +241,12 @@ export async function deleteAnimalPhoto(
   }
 
   let deletedRows = [];
-  if (photoId && !String(photoId).startsWith('local-')) {
+  if (hasDbUuid) {
     const { data, error } = await supabase
       .from('animal_photos')
       .delete()
-      .eq('id', photoId)
+      .eq('id', cleanPhotoId)
+      .eq('animal_id', animalId)
       .select('id');
     if (error) throw error;
     deletedRows = data || [];
@@ -257,11 +275,15 @@ export async function deleteAnimalPhoto(
   }
 
   if (cleanUrl) {
-    await supabase
-      .from('animal_logbook')
-      .delete()
-      .eq('animal_id', animalId)
-      .eq('photo_url', cleanUrl);
+    try {
+      await supabase
+        .from('animal_logbook')
+        .delete()
+        .eq('animal_id', animalId)
+        .eq('photo_url', cleanUrl);
+    } catch {
+      // Ignorar si no existe fila en bitácora
+    }
   }
 
   const { data: animalRow } = await supabase
@@ -292,5 +314,9 @@ export async function deleteAnimalPhoto(
     if (updErr) throw updErr;
   }
 
-  return { deletedCount: deletedRows.length, removedPath: resolvedPath };
+  return {
+    deletedCount: deletedRows.length,
+    removedPath: resolvedPath || null,
+    skippedDbDelete: !hasDbUuid && !resolvedPath && !cleanUrl
+  };
 }
