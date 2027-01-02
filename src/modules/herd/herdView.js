@@ -147,9 +147,18 @@ export function renderAnimalDrawer(
                       <div style="font-size:11px;color:#374151;">${esc(p.note || 'Foto de ficha')}</div>
                       ${
                         canWrite && url
-                          ? `<button type="button" data-set-profile-photo="${esc(url)}" style="padding:5px 8px;border:1px solid #166534;border-radius:6px;background:${
-                              isCurrent ? '#dcfce7' : '#fff'
-                            };color:#166534;font-size:11px;font-weight:700;cursor:pointer;">${isCurrent ? 'Foto de perfil' : 'Usar de perfil'}</button>`
+                          ? `<div style="display:flex;gap:6px;">
+                              <button type="button" data-set-profile-photo="${esc(url)}" style="flex:1;padding:5px 8px;border:1px solid #166534;border-radius:6px;background:${
+                                isCurrent ? '#dcfce7' : '#fff'
+                              };color:#166534;font-size:11px;font-weight:700;cursor:pointer;">${isCurrent ? 'De perfil' : 'Usar perfil'}</button>
+                              <button
+                                type="button"
+                                data-delete-photo-id="${esc(p.id || '')}"
+                                data-delete-photo-path="${esc(p.storage_path || '')}"
+                                data-delete-photo-url="${esc(url)}"
+                                style="padding:5px 8px;border:1px solid #fecaca;border-radius:6px;background:#fee2e2;color:#991b1b;font-size:11px;font-weight:700;cursor:pointer;"
+                              >Eliminar</button>
+                            </div>`
                           : ''
                       }
                     </div>
