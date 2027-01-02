@@ -198,3 +198,69 @@ export async function uploadAnimalPhoto(
     photo_url: photoRow?.public_url || publicUrl || null
   };
 }
+
+export async function deleteAnimalPhoto(
+  supabase,
+  { animalId, photoId = null, storagePath = null, photoUrl = null }
+) {
+  if (!animalId) throw new Error('Falta animalId para eliminar la foto.');
+
+  let resolvedPath = storagePath
+    ? String(storagePath).replace(/^animal-photos\//, '').trim()
+    : '';
+
+  if (!resolvedPath && photoUrl && String(photoUrl).includes('/animal-photos/')) {
+    resolvedPath = String(photoUrl).split('/animal-photos/')[1]?.split('?')[0] || '';
+  }
+
+  if (resolvedPath) {
+    const { error: storageErr } = await supabase.storage
+      .from(PHOTO_BUCKET)
+      .remove([resolvedPath]);
+    if (storageErr) {
+      console.warn('No se pudo borrar del bucket:', storageErr.message);
+    }
+  }
+
+  if (photoId && !String(photoId).startsWith('local-')) {
+    const { error: dbErr } = await supabase
+      .from('animal_photos')
+      .delete()
+      .eq('id', photoId);
+    if (dbErr) throw dbErr;
+  } else if (resolvedPath) {
+    await supabase
+      .from('animal_photos')
+      .delete()
+      .eq('animal_id', animalId)
+      .eq('storage_path', resolvedPath);
+  }
+
+  const { data: animalRow } = await supabase
+    .from('animals')
+    .select('current_photo_url')
+    .eq('id', animalId)
+    .maybeSingle();
+
+  const isCurrent =
+    animalRow?.current_photo_url &&
+    ((photoUrl && animalRow.current_photo_url === photoUrl) ||
+      (resolvedPath && String(animalRow.current_photo_url).includes(resolvedPath)));
+
+  if (isCurrent) {
+    const { data: remaining } = await supabase
+      .from('animal_photos')
+      .select('public_url')
+      .eq('animal_id', animalId)
+      .order('created_at', { ascending: false })
+      .limit(1);
+
+    const nextUrl = remaining?.[0]?.public_url || null;
+    await supabase
+      .from('animals')
+      .update({ current_photo_url: nextUrl })
+      .eq('id', animalId);
+  }
+
+  return true;
+}
