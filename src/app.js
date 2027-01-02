@@ -3405,4 +3405,50 @@ async function initApp() {
       await renderShell();
       return;
     }
-    if (state.showAdd
+    if (state.showAddAnimalModal) {
+      state.showAddAnimalModal = false;
+      await renderShell();
+    }
+  });
+
+  window.addEventListener('online', async () => {
+    setNetworkBadge();
+    await syncPendingQueue();
+  });
+
+  window.addEventListener('offline', async () => {
+    setNetworkBadge();
+    state.lastSyncMessage = 'Sin conexión: los nuevos registros irán a la cola offline.';
+    if (state.session) await renderShell();
+  });
+
+  syncBtnEl?.addEventListener('click', async () => {
+    await syncPendingQueue();
+  });
+
+  supabase.auth.onAuthStateChange(async (_event, session) => {
+    state.session = session;
+    if (!session) {
+      state.profile = null;
+      renderLogin();
+      return;
+    }
+    state.profile = await loadProfile(session.user.id);
+    await refreshPendingCount();
+    const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
+    await loadDashboardData(currentModule.table);
+  });
+
+  const { data } = await supabase.auth.getSession();
+  if (!data?.session) {
+    renderLogin();
+    return;
+  }
+
+  state.session = data.session;
+  state.profile = await loadProfile(data.session.user.id);
+  const currentModule = MODULES.find((m) => m.id === state.activeModule) || MODULES[0];
+  await loadDashboardData(currentModule.table);
+}
+
+initApp();
